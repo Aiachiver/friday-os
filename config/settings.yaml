@@ -33,18 +33,21 @@ voice:
 
 brain:
   provider_priority:
-    - gemini
     - groq
+    - gemini
     - openrouter
     - together
     - openai
-  max_context_messages: 20
+  max_context_messages: 12
+  provider_timeout_seconds: 15
   temperature: 0.6
 
 memory:
   short_term_turns: 20
   long_term_enabled: true
-  vector_store: "chroma"
+  rag_documents_enabled: true  # only files placed in the knowledge folder
+  rag_top_k: 5
+  rag_max_chars: 2200
 
 gui:
   theme: "dark"              # dark | light
@@ -78,3 +81,4 @@ logging:
   level: "INFO"
   rotate_mb: 10
   retain_days: 14
+

@@ -1,8 +1,8 @@
 from __future__ import annotations
 
-import re
 from typing import Any
 
+from app.brain.memory.retrieval import KnowledgeBase, Passage, retrieve
 from app.brain.providers.base import Message
 from app.core.config import get_settings
 from app.data.database import get_session
@@ -12,24 +12,6 @@ from app.utils.logger import get_logger
 
 log = get_logger(__name__)
 
-_STOPWORDS = {
-    "the", "a", "an", "is", "are", "was", "were",
-    "what", "when", "where", "how", "do", "does", "did",
-    "i", "you", "my", "me", "to", "in", "on", "of",
-    "and", "or", "for", "please", "can", "could", "would",
-    "friday",
-}
-
-
-def _extract_keywords(text: str) -> set[str]:
-    words = re.findall(r"[a-zA-Z0-9']+", text.lower())
-    return {
-        word
-        for word in words
-        if word not in _STOPWORDS and len(word) > 2
-    }
-
-
 class MemoryManager:
     def __init__(self) -> None:
         settings = get_settings()
@@ -38,6 +20,11 @@ class MemoryManager:
         self._long_term_enabled = settings.get(
             "memory.long_term_enabled", True
         )
+
+        self._knowledge = KnowledgeBase(settings.user_data_root / "knowledge")
+        self._rag_documents_enabled = settings.get("memory.rag_documents_enabled", True)
+        self._rag_top_k = max(1, min(10, int(settings.get("memory.rag_top_k", 5))))
+        self._rag_budget = max(400, min(6000, int(settings.get("memory.rag_max_chars", 2200))))
 
         with get_session() as session:
             repo = ConversationRepository(session)
@@ -90,21 +77,17 @@ class MemoryManager:
         return list(self._buffer)
 
     def relevant_facts_for(self, query: str) -> list[str]:
-        if not self._long_term_enabled:
-            return []
-
-        keywords = _extract_keywords(query)
-
-        if not keywords:
-            return []
-
-        with get_session() as session:
-            facts = MemoryRepository(session).search_facts(keywords)
-
-        return [
-            f"{fact.category}: {fact.key} = {fact.value}"
-            for fact in facts
-        ]
+        passages: list[Passage] = []
+        if self._long_term_enabled:
+            with get_session() as session:
+                facts = MemoryRepository(session).get_all_facts()
+                passages.extend(
+                    Passage(f"memory/{fact.category}/{fact.key}", fact.value[:700])
+                    for fact in facts
+                )
+        if self._rag_documents_enabled:
+            passages.extend(self._knowledge.passages())
+        return retrieve(query, passages, self._rag_top_k, self._rag_budget)
 
     def remember_fact(
         self,
@@ -119,12 +102,7 @@ class MemoryManager:
                 value,
             )
 
-        log.info(
-            "Remembered fact [{}] {} = {}",
-            category,
-            key,
-            value,
-        )
+        log.info("Remembered fact [{}] {}", category, key)
 
         return {
             "success": True,

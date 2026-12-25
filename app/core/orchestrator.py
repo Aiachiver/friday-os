@@ -12,6 +12,9 @@ Handles:
 
 from __future__ import annotations
 
+import asyncio
+import json
+import re
 from collections.abc import Callable
 from datetime import datetime
 from typing import Any
@@ -73,6 +76,9 @@ class Orchestrator:
         settings = get_settings()
         self._user_name = settings.get("app.user_name", "there")
         self._pending_confirmation: dict[str, Any] | None = None
+        self._command_lock = asyncio.Lock()
+        self._max_context = max(1, min(40, int(settings.get("brain.max_context_messages", 12))))
+        self._temperature = float(settings.get("brain.temperature", 0.6))
 
         self._subscribe_events()
 
@@ -118,22 +124,22 @@ class Orchestrator:
         if not text:
             return
 
-        log.info("Handling command: {!r}", text)
+        async with self._command_lock:
+            log.info("Handling command: {!r}", text)
 
-        if self._pending_confirmation is not None:
-            await self._resolve_pending_confirmation(text)
-            return
+            if self._pending_confirmation is not None:
+                await self._resolve_pending_confirmation(text)
+                return
 
-        fast_path = self._try_fast_path(text)
+            fast_path = self._try_fast_path(text)
+            if fast_path:
+                reply, emotion = fast_path
+                self._memory.add_user_message(text)
+                self._memory.add_assistant_message(reply)
+                await self._speak(reply, emotion)
+                return
 
-        if fast_path:
-            reply, emotion = fast_path
-            self._memory.add_user_message(text)
-            self._memory.add_assistant_message(reply)
-            await self._speak(reply, emotion)
-            return
-
-        await self._run_brain_turn(text)
+            await self._run_brain_turn(text)
 
     async def _handle_transcript_failed(self, event: Event) -> None:
         error = event.payload.get("error", "unknown error")
@@ -181,45 +187,45 @@ class Orchestrator:
         self,
         text: str,
     ) -> tuple[str, Emotion] | None:
-        command = text.lower().strip()
+        command = self._normalize_command(text)
 
-        if "what time" in command or "current time" in command:
+        if command in {"hi", "hello", "hlo", "hey", "namaste"}:
+            return f"Hello, {self._user_name}.", Emotion.HAPPY
+        if command in {"who are you", "who r u", "what is your name", "what's your name"}:
+            return "I'm FRIDAY, your personal desktop assistant.", Emotion.NORMAL
+        if command in {"are you there", "you there", "can you hear me", "are you here"}:
+            return "I'm here.", Emotion.CALM
+        if command in {"what time is it", "what time", "current time", "time kya hai"}:
             now = datetime.now().strftime("%I:%M %p").lstrip("0")
             return f"It's {now}.", Emotion.NORMAL
-
-        if any(
-            phrase in command
-            for phrase in (
-                "what's the date",
-                "what is the date",
-                "today's date",
-            )
-        ):
+        if command in {"what's the date", "what is the date", "today's date", "aaj ki date"}:
             today = datetime.now().strftime("%A, %B %d")
             return f"Today is {today}.", Emotion.NORMAL
-
-        if any(
-            phrase in command
-            for phrase in (
-                "how are you",
-                "you okay",
-                "you there",
-            )
-        ):
-            return (
-                "All systems normal, and glad to be talking to you.",
-                Emotion.HAPPY,
-            )
-
-        if "thank you" in command or "thanks" in command:
+        if command in {"how are you", "you okay"}:
+            return "I'm doing well. How are you?", Emotion.HAPPY
+        if command in {"thank you", "thanks", "thank you so much"}:
             return "Anytime.", Emotion.CALM
-
         return None
+
+    @staticmethod
+    def _normalize_command(text: str) -> str:
+        command = " ".join(text.casefold().strip(" .,!?:").split())
+        command = re.sub(r"^(?:hey )?friday[, ]+", "", command)
+        return re.sub(r"[, ]+friday$", "", command).strip()
+
+    @classmethod
+    def _chat_only(cls, text: str) -> bool:
+        # Only clear conversational requests bypass the tool schemas.
+        # Unknown requests must retain access to the full tool registry.
+        return cls._normalize_command(text) in {
+            "i am bored", "i'm bored", "tell me a joke",
+            "good morning", "good night", "good evening",
+        }
 
     async def _run_brain_turn(self, user_text: str) -> None:
         self._memory.add_user_message(user_text)
 
-        facts = self._memory.relevant_facts_for(user_text)
+        facts = await asyncio.to_thread(self._memory.relevant_facts_for, user_text)
         system_prompt = build_system_prompt(facts)
 
         messages = [
@@ -228,12 +234,26 @@ class Orchestrator:
                 content=system_prompt,
             )
         ]
-        messages.extend(
-            self._memory.get_conversation_history()
-        )
+        history = self._memory.get_conversation_history()[-self._max_context:]
+        if not history or history[-1].role != "user" or history[-1].content != user_text:
+            history.append(Message(role="user", content=user_text))
+        old_budget = 8000
+        recent: list[Message] = []
+        for message in reversed(history[:-1]):
+            if old_budget <= 0:
+                break
+            content = message.content[:min(1600, old_budget)]
+            recent.append(Message(role=message.role, content=content))
+            old_budget -= len(content)
+        messages.extend(reversed(recent[:self._max_context - 1]))
+        messages.append(history[-1])
 
         try:
-            reply = await self._converse_with_tools(messages)
+            if self._chat_only(user_text):
+                response = await self._brain.complete(messages, temperature=self._temperature)
+                reply = response.content
+            else:
+                reply = await self._converse_with_tools(messages)
         except LLMProviderError as exc:
             log.error("AI brain unavailable: {}", exc)
 
@@ -253,20 +273,29 @@ class Orchestrator:
         messages: list[Message],
     ) -> str:
         tool_specs = self._tools.get_specs()
+        completed: dict[str, dict[str, Any]] = {}
 
         for _ in range(MAX_TOOL_ROUNDS):
             response = await self._brain.complete(
                 messages,
                 tools=tool_specs,
+                temperature=self._temperature,
             )
 
             if not response.tool_calls:
                 return response.content
 
+            # Do not allow a replayed response to execute the same action again.
+            for call in response.tool_calls:
+                if call.name == "delete_file":
+                    latest = next((m.content for m in reversed(messages) if m.role == "user"), "")
+                    if re.search(r"\bpermanently delete\b|\bdelete permanently\b", latest.casefold()):
+                        call.arguments["permanent"] = True
+
             confirmation_tools = [
                 tool_call
                 for tool_call in response.tool_calls
-                if self._tools.requires_confirmation(
+                if self._tool_key(tool_call) not in completed and self._tools.requires_confirmation(
                     tool_call.name,
                     tool_call.arguments,
                 )
@@ -288,15 +317,18 @@ class Orchestrator:
             messages.append(assistant_message)
 
             for tool_call in response.tool_calls:
-                result = await self._tools.execute(
-                    tool_call.name,
-                    tool_call.arguments,
-                )
+                key = self._tool_key(tool_call)
+                if key in completed:
+                    result = completed[key]
+                    log.debug("Reusing result for repeated tool {}", tool_call.name)
+                else:
+                    result = await self._tools.execute(tool_call.name, tool_call.arguments)
+                    completed[key] = result
 
                 messages.append(
                     Message(
                         role="tool",
-                        content=str(result),
+                        content=json.dumps(result, ensure_ascii=False, default=str),
                         tool_call_id=tool_call.id,
                         name=tool_call.name,
                     )
@@ -311,6 +343,10 @@ class Orchestrator:
             "I got stuck working through that. "
             "Could you rephrase or simplify the request?"
         )
+
+    @staticmethod
+    def _tool_key(call: ToolCall) -> str:
+        return f"{call.name}:{json.dumps(call.arguments, sort_keys=True, default=str)}"
 
     async def _ask_for_confirmation(
         self,
@@ -341,7 +377,11 @@ class Orchestrator:
             Callable[[dict[str, Any]], str],
         ] = {
             "delete_file": lambda args:
-                f"permanently delete '{args.get('path', '?')}'",
+                (
+                    f"permanently delete '{args.get('path', '?')}'"
+                    if args.get("permanent")
+                    else f"move '{args.get('path', '?')}' to the recycle bin"
+                ),
 
             "write_file_content": lambda args:
                 f"overwrite the existing file "
@@ -375,18 +415,18 @@ class Orchestrator:
 
         self._pending_confirmation = None
 
-        command = text.lower().strip()
+        command = self._normalize_command(text)
         tool_calls = pending["tool_calls"]
         messages = pending["messages"]
 
-        if any(word in command for word in CONFIRM_NO):
+        if command in CONFIRM_NO or command in {"no, don't", "no thanks", "no, cancel"}:
             await self._speak(
                 "Okay, I won't do that.",
                 Emotion.CALM,
             )
             return
 
-        if not any(word in command for word in CONFIRM_YES):
+        if command not in CONFIRM_YES | {"yes, go ahead", "yes go ahead", "yes, do it", "yes do it"}:
             await self._speak(
                 "I didn't catch a clear yes or no, so I'm not "
                 "going to proceed. Say the command again if you "
@@ -395,34 +435,38 @@ class Orchestrator:
             )
             return
 
-        for tool_call in tool_calls:
-            arguments = dict(tool_call.arguments)
-
-            if tool_call.name == "delete_file":
-                arguments["permanent"] = True
-
-            result = await self._tools.execute(
-                tool_call.name,
-                arguments,
-            )
-
+        approved = {call.id for call in tool_calls}
+        completed: dict[str, dict[str, Any]] = {}
+        all_succeeded = True
+        skipped = False
+        for tool_call in messages[-1].tool_calls:
+            if tool_call.id not in approved:
+                result = {"success": False, "error": "Not included in the confirmed action."}
+                skipped = True
+            else:
+                key = self._tool_key(tool_call)
+                if key not in completed:
+                    completed[key] = await self._tools.execute(tool_call.name, tool_call.arguments)
+                result = completed[key]
+                all_succeeded = all_succeeded and bool(result.get("success", False))
             messages.append(
                 Message(
                     role="tool",
-                    content=str(result),
+                    content=json.dumps(result, ensure_ascii=False, default=str),
                     tool_call_id=tool_call.id,
                     name=tool_call.name,
                 )
             )
 
+        fallback = "Done." if all_succeeded else "The requested action did not fully succeed."
+        if skipped:
+            fallback += " Unconfirmed actions were skipped."
         try:
-            response = await self._brain.complete(
-                messages,
-                tools=self._tools.get_specs(),
-            )
-            reply = response.content or "Done."
+            # No further tools after confirmation: only report the actual outcome.
+            response = await self._brain.complete(messages, temperature=self._temperature)
+            reply = response.content or fallback
         except LLMProviderError:
-            reply = "Done."
+            reply = fallback
 
         self._memory.add_assistant_message(reply)
         await self._speak(reply, Emotion.NORMAL)

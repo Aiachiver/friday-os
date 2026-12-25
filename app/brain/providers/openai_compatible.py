@@ -13,9 +13,6 @@ from app.brain.providers.base import (
     ToolCall,
     ToolSpec,
 )
-from app.utils.logger import get_logger
-
-log = get_logger(__name__)
 
 
 class OpenAICompatibleProvider(LLMProvider):
@@ -36,6 +33,7 @@ class OpenAICompatibleProvider(LLMProvider):
             api_key=api_key or "not-required",
             base_url=base_url,
             timeout=timeout,
+            max_retries=0,
         )
 
     async def complete(
@@ -56,8 +54,18 @@ class OpenAICompatibleProvider(LLMProvider):
         try:
             response = await self.client.chat.completions.create(**payload)
         except openai.APIError as exc:
+            status = getattr(exc, "status_code", None)
+            cooldown = 0.0
+            if status in (401, 403, 404):
+                cooldown = 120.0
+            elif status == 429:
+                cooldown = 60.0
+            elif status is not None and status >= 500:
+                cooldown = 15.0
+            elif isinstance(exc, openai.APIConnectionError):
+                cooldown = 10.0
             raise LLMProviderError(
-                f"[{self.name}] API error: {exc}"
+                f"[{self.name}] API error: {exc}", retry_after=cooldown
             ) from exc
         except Exception as exc:
             raise LLMProviderError(
@@ -80,30 +88,29 @@ class OpenAICompatibleProvider(LLMProvider):
         tool_calls: list[ToolCall] = []
 
         for call in calls or []:
-            arguments: dict[str, Any] = {}
+            if call.type != "function":
+                raise LLMProviderError(f"[{self.name}] unsupported tool call")
+            try:
+                arguments = json.loads(call.function.arguments or "{}")
+            except (TypeError, ValueError) as exc:
+                raise LLMProviderError(f"[{self.name}] invalid tool arguments") from exc
+            if not isinstance(arguments, dict):
+                raise LLMProviderError(f"[{self.name}] tool arguments must be an object")
 
-            if call.function.arguments:
-                try:
-                    arguments = json.loads(call.function.arguments)
-                except json.JSONDecodeError:
-                    log.warning(
-                        "[{}] Invalid tool arguments: {!r}",
-                        self.name,
-                        call.function.arguments,
-                    )
-
+            extra = getattr(call, "extra_content", None)
             tool_calls.append(
                 ToolCall(
                     id=call.id,
                     name=call.function.name,
                     arguments=arguments,
+                    provider_name=self.name,
+                    extra_content=extra if isinstance(extra, dict) else {},
                 )
             )
 
         return tool_calls
 
-    @staticmethod
-    def _to_openai_message(message: Message) -> dict[str, Any]:
+    def _to_openai_message(self, message: Message) -> dict[str, Any]:
         if message.role == "user" and message.image_urls:
             content: list[dict[str, Any]] = []
 
@@ -150,6 +157,11 @@ class OpenAICompatibleProvider(LLMProvider):
                         "name": call.name,
                         "arguments": json.dumps(call.arguments),
                     },
+                    **(
+                        {"extra_content": call.extra_content}
+                        if call.provider_name == self.name and call.extra_content
+                        else {}
+                    ),
                 }
                 for call in message.tool_calls
             ]

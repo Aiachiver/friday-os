@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from time import monotonic
 from typing import Any
 
 from app.brain.providers.base import (
@@ -56,6 +57,7 @@ class ProviderRouter:
             raise ValueError("No AI providers are configured.")
 
         self._providers = providers
+        self._cooldown_until: dict[str, float] = {}
 
     @property
     def active_providers(self) -> list[str]:
@@ -69,7 +71,22 @@ class ProviderRouter:
     ) -> LLMResponse:
         last_error: Exception | None = None
 
-        for provider in self._providers:
+        # Keep a tool conversation on its originating provider when possible.
+        origin = next(
+            (call.provider_name for message in reversed(messages) for call in message.tool_calls
+             if call.provider_name),
+            "",
+        )
+        ordered = sorted(self._providers, key=lambda provider: provider.name != origin)
+        for provider in ordered:
+            if self._cooldown_until.get(provider.name, 0.0) > monotonic():
+                continue
+            # Gemini's thought signatures cannot be generated for other providers' tool calls.
+            if provider.name == "gemini" and any(
+                call.provider_name and call.provider_name != "gemini"
+                for message in messages for call in message.tool_calls
+            ):
+                continue
             try:
                 return await provider.complete(
                     messages,
@@ -78,14 +95,18 @@ class ProviderRouter:
                 )
             except LLMProviderError as exc:
                 last_error = exc
+                if exc.retry_after > 0:
+                    self._cooldown_until[provider.name] = monotonic() + exc.retry_after
                 log.warning(
                     "Provider {} failed, trying next: {}",
                     provider.name,
                     exc,
                 )
 
+        if last_error is None:
+            raise LLMProviderError("All compatible providers are cooling down or unavailable.")
         raise LLMProviderError(
-            f"All {len(self._providers)} configured providers failed. "
+            f"All available providers failed. "
             f"Last error: {last_error}"
         )
 
@@ -163,6 +184,7 @@ def build_provider_router() -> ProviderRouter:
                 model=model,
                 api_key=api_key,
                 base_url=base_url,
+                timeout=max(5.0, float(settings.get("brain.provider_timeout_seconds", 15))),
             )
         )
 

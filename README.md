@@ -70,6 +70,35 @@ See `ARCHITECTURE.md` for the full explanation. Short version:
 - `app/data/` — SQLAlchemy models + repositories
 - `installer/` — PyInstaller + Inno Setup packaging (Phase 7)
 
+## Faster brain and local RAG (next release)
+
+FRIDAY retrieves relevant saved facts and personal reference documents before
+asking the AI model. Retrieval uses local BM25 keyword ranking, without a vector
+database, embedding API, or another model download.
+
+1. Create a folder named `knowledge` in the project directory (source run) or
+   `%LOCALAPPDATA%\FridayOS\knowledge` (installed app).
+2. Add UTF-8 `.txt` or `.md` notes you want FRIDAY to use, such as project details
+   or your study notes. Ask FRIDAY a question about their contents.
+3. Edit or remove a note to update the knowledge base. Changes are detected
+   automatically; no rebuilding or retraining is needed.
+
+Only the dedicated folder is scanned (up to 24 files, 64 KiB each). Selected,
+source-labelled passages and saved facts are sent to the configured AI provider
+when relevant. Do **not** put API keys, passwords, or sensitive documents there.
+Set `memory.rag_documents_enabled: false` to disable document retrieval.
+Set `memory.long_term_enabled: false` to disable saved fact retrieval separately.
+The retrieval budget, context window, and provider timeout are configurable in
+`config/settings.yaml` (or `user_settings.yaml` in the app data directory).
+
+Simple greetings, identity, time and date requests use local replies; normal
+automation retains all registered tools. Provider retries are handled by the
+router, which temporarily skips unavailable providers and avoids repeatedly
+executing identical tool calls within a turn.
+
+This section describes source changes for the next release; the published
+v0.6.1 installer below does not contain them.
+
 ## Development
 
 ```powershell
@@ -126,3 +155,4 @@ FRIDAY is not a chatbot wrapper. Domain logic never talks to a specific SDK
 directly — it talks to interfaces, with adapters underneath. This is what
 lets us swap Gemini for Ollama, or add a new TTS engine, by touching one
 file instead of the whole app.
+

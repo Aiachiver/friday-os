@@ -48,3 +48,7 @@ installer/output/
 
 # User settings override, written by the Settings UI (dev-mode location; see app/core/config.py)
 /user_settings.yaml
+
+
+# Personal RAG documents (never commit)
+/knowledge/
