@@ -1,11 +1,14 @@
 from __future__ import annotations
 
+from collections.abc import Iterable
 from datetime import datetime
 from pathlib import Path
 
 from PySide6.QtCore import Qt, Signal
-from PySide6.QtGui import QColor, QIcon, QPaintEvent, QPainter
+from PySide6.QtGui import QColor, QIcon, QKeySequence, QPaintEvent, QPainter, QResizeEvent, QShortcut
 from PySide6.QtWidgets import (
+    QApplication,
+    QBoxLayout,
     QCheckBox,
     QFileDialog,
     QFrame,
@@ -27,6 +30,7 @@ from PySide6.QtWidgets import (
 from app._version import __version__
 from app.core.config import get_settings
 from app.core.event_bus import Event, EventBus, EventType
+from app.gui.chat_delegate import ChatMessageDelegate
 from app.gui.plugins_dialog import PluginsDialog
 from app.gui.settings_dialog import SettingsDialog
 from app.gui.voice_orb import COLORS, VoiceOrb
@@ -62,8 +66,17 @@ class StatusCard(QFrame):
         self._layout.setContentsMargins(18, 18, 18, 18)
         self._layout.setSpacing(12)
         self._layout.addWidget(self._orb, stretch=1)
-        self._layout.addWidget(self._title)
-        self._layout.addWidget(self._subtitle)
+        self._state_labels = QVBoxLayout()
+        self._state_labels.setSpacing(4)
+        self._state_labels.addWidget(self._title)
+        self._state_labels.addWidget(self._subtitle)
+        self._controls_layout = QVBoxLayout()
+        self._controls_layout.setSpacing(7)
+        self._state_row = QBoxLayout(QBoxLayout.Direction.TopToBottom)
+        self._state_row.setSpacing(12)
+        self._state_row.addLayout(self._state_labels, 1)
+        self._state_row.addLayout(self._controls_layout, 1)
+        self._layout.addLayout(self._state_row)
         self.set_status("idle")
 
     def set_status(self, status_key: str, subtitle: str | None = None) -> None:
@@ -73,8 +86,22 @@ class StatusCard(QFrame):
         self._title.setStyleSheet(f"color: {COLORS[status_key]};")
         self._subtitle.setText(subtitle or description)
 
-    def set_level(self, level: float) -> None:
-        self._orb.set_level(level)
+    def set_level(self, level: float, envelope: Iterable[float] = ()) -> None:
+        self._orb.set_level(level, envelope)
+
+    def set_cinematic(self, enabled: bool) -> None:
+        self._orb.set_cinematic(enabled)
+        self._title.setObjectName("ImmersiveStateTitle" if enabled else "StateTitle")
+        self._title.style().unpolish(self._title)
+        self._title.style().polish(self._title)
+        self._layout.setContentsMargins(22, 16, 22, 18)
+        self._layout.setSpacing(9 if enabled else 12)
+        self._state_row.setDirection(
+            QBoxLayout.Direction.LeftToRight if enabled else QBoxLayout.Direction.TopToBottom
+        )
+        self.setObjectName("ImmersivePanel" if enabled else "StatusCard")
+        self.style().unpolish(self)
+        self.style().polish(self)
 
 
 class ActivityLog(QListWidget):
@@ -83,10 +110,24 @@ class ActivityLog(QListWidget):
         self.setWordWrap(True)
         self.setTextElideMode(Qt.TextElideMode.ElideNone)
         self.setResizeMode(QListView.ResizeMode.Adjust)
+        self.setVerticalScrollMode(QListView.ScrollMode.ScrollPerPixel)
         self.setSpacing(5)
         self.setUniformItemSizes(False)
         self.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         self.setAccessibleName("Conversation")
+        self.setItemDelegate(ChatMessageDelegate(self))
+        self._copy_shortcut = QShortcut(QKeySequence.StandardKey.Copy, self)
+        self._copy_shortcut.setContext(Qt.ShortcutContext.WidgetShortcut)
+        self._copy_shortcut.activated.connect(self._copy_selected)
+
+    def _copy_selected(self) -> None:
+        text = "\n\n".join(item.text() for item in self.selectedItems())
+        if text:
+            QApplication.clipboard().setText(text)
+
+    def resizeEvent(self, event: QResizeEvent) -> None:
+        super().resizeEvent(event)
+        self.doItemsLayout()
 
     def paintEvent(self, event: QPaintEvent) -> None:
         super().paintEvent(event)
@@ -104,16 +145,42 @@ class ActivityLog(QListWidget):
         else:
             display = f"{timestamp}  ·  {text}"
         item = QListWidgetItem(display)
-        item.setForeground(QColor({
-            "user": "#d8f4ff", "friday": "#e6e5ff", "error": "#ffc5be",
-        }.get(kind, "#aebdd2")))
-        item.setBackground(QColor({
-            "user": "#173346", "friday": "#20263e", "error": "#3f252e",
-        }.get(kind, "#192334")))
+        item.setData(Qt.ItemDataRole.UserRole, kind)
         self.addItem(item)
         if self.count() > 200:
             self.takeItem(0)
         self.scrollToBottom()
+
+
+class PreviewCaption(QLabel):
+    """A single-line preview; the full reply remains in the conversation."""
+
+    def __init__(self) -> None:
+        super().__init__("")
+        self._full_text = ""
+        self.setWordWrap(False)
+        self.setTextFormat(Qt.TextFormat.PlainText)
+        self.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
+        self.setMinimumHeight(28)
+        self.setMaximumWidth(800)
+
+    def set_preview(self, text: str) -> None:
+        self._full_text = text
+        self.setToolTip("")  # Do not expose private content in floating tooltips.
+        self._fit_text()
+
+    def _fit_text(self) -> None:
+        self.setText(self.fontMetrics().elidedText(
+            self._full_text, Qt.TextElideMode.ElideRight, max(1, self.width() - 22)
+        ))
+
+    def resizeEvent(self, event: QResizeEvent) -> None:
+        super().resizeEvent(event)
+        self._fit_text()
+
+    def has_text(self) -> bool:
+        return bool(self._full_text)
 
 
 class MainWindow(QMainWindow):
@@ -135,14 +202,23 @@ class MainWindow(QMainWindow):
         self._voice_state = VoiceState(voice_enabled)
         self._busy = False
         self._cloud_notice_accepted = False
+        self._immersive = False
+        self._restore_maximized = False
         self.setWindowTitle(f"FRIDAY OS v{__version__}")
         icon_path = Path(__file__).resolve().parent / "assets" / "icons" / "app_icon.png"
         if icon_path.exists():
             self.setWindowIcon(QIcon(str(icon_path)))
         self.setMinimumSize(760, 530)
-        self.resize(1060, 720)
+        self.resize(1180, 760)
         self._build_ui()
         self._wire_events()
+        self._fullscreen_shortcut = QShortcut(QKeySequence("F11"), self)
+        self._fullscreen_shortcut.activated.connect(self._toggle_immersive)
+        self._exit_shortcut = QShortcut(QKeySequence("Esc"), self)
+        self._exit_shortcut.setEnabled(False)
+        self._exit_shortcut.activated.connect(self._leave_immersive)
+        self._focus_chat_shortcut = QShortcut(QKeySequence("Ctrl+L"), self)
+        self._focus_chat_shortcut.activated.connect(self._focus_conversation)
 
     def _build_ui(self) -> None:
         central = QWidget()
@@ -168,22 +244,46 @@ class MainWindow(QMainWindow):
         plugins = QPushButton("Plugins")
         plugins.clicked.connect(self._open_plugins_dialog)
         header.addWidget(plugins)
+        self._chat_toggle = QPushButton("Show conversation")
+        self._chat_toggle.clicked.connect(self._toggle_conversation)
+        self._chat_toggle.hide()
+        header.addWidget(self._chat_toggle)
+        self._fullscreen_button = QPushButton("Fullscreen  F11")
+        self._fullscreen_button.setObjectName("ModeButton")
+        self._fullscreen_button.setToolTip("Enter cinematic fullscreen mode (F11)")
+        self._fullscreen_button.clicked.connect(self._toggle_immersive)
+        header.addWidget(self._fullscreen_button)
         layout.addLayout(header)
 
         body = QHBoxLayout()
+        self._body = body
         body.setSpacing(18)
         self.status_card = StatusCard()
-        self.status_card.setMinimumWidth(210)
-        self.status_card.setMaximumWidth(290)
+        self.status_card.setMinimumWidth(235)
+        self.status_card.setMaximumWidth(460)
 
         self._mic_button = QPushButton("Start listening")
         self._mic_button.setObjectName("Primary")
         self._mic_button.setMinimumHeight(42)
         self._mic_button.clicked.connect(self._on_mic)
-        self.status_card._layout.addWidget(self._mic_button)
+        controls = QHBoxLayout()
+        controls.setSpacing(10)
+        controls.addStretch()
+        controls.addWidget(self._mic_button)
         self._preview_button = QPushButton("Test voice")
         self._preview_button.clicked.connect(lambda checked=False: self.voice_preview_requested.emit())
-        self.status_card._layout.addWidget(self._preview_button)
+        self._preview_button.setMinimumHeight(42)
+        controls.addWidget(self._preview_button)
+        controls.addStretch()
+        self._reply_preview = PreviewCaption()
+        self._reply_preview.setObjectName("ReplyPreview")
+        self._reply_preview.hide()
+        preview_row = QHBoxLayout()
+        preview_row.addStretch(1)
+        preview_row.addWidget(self._reply_preview, stretch=8)
+        preview_row.addStretch(1)
+        self.status_card._layout.insertLayout(1, preview_row)
+        self.status_card._controls_layout.addLayout(controls)
         settings = get_settings()
         neural = (
             settings.get("voice.tts_engine", "edge_tts") != "pyttsx3"
@@ -192,15 +292,16 @@ class MainWindow(QMainWindow):
         voice_label = QLabel("Local neural voice" if neural else "Windows local voice")
         voice_label.setObjectName("Muted")
         voice_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self.status_card._layout.addWidget(voice_label)
-        mic_note = QLabel("Private speech stays local. Cloud AI is optional.")
+        self.status_card._controls_layout.addWidget(voice_label)
+        self._mic_note = mic_note = QLabel("Private speech stays local. Cloud AI is optional.")
         mic_note.setObjectName("Muted")
         mic_note.setWordWrap(True)
         mic_note.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self.status_card._layout.addWidget(mic_note)
-        body.addWidget(self.status_card, stretch=1)
+        self.status_card._controls_layout.addWidget(mic_note)
+        body.addWidget(self.status_card, stretch=4)
 
         chat = QFrame()
+        self._chat_panel = chat
         chat.setObjectName("ChatPanel")
         chat_layout = QVBoxLayout(chat)
         chat_layout.setContentsMargins(16, 16, 16, 16)
@@ -242,16 +343,79 @@ class MainWindow(QMainWindow):
         self._share_knowledge = QCheckBox("Share relevant knowledge with next Ask AI")
         self._share_knowledge.setToolTip("Off by default. This may send selected saved facts or knowledge passages.")
         chat_layout.addWidget(self._share_knowledge)
-        body.addWidget(chat, stretch=2)
+        body.addWidget(chat, stretch=5)
         layout.addLayout(body, stretch=1)
 
-        footer = QLabel("Session-only chat  ·  Photos stay local unless you approve cloud vision.")
+        self._footer = footer = QLabel("Session-only chat  ·  Photos stay local unless you approve cloud vision.")
         footer.setObjectName("Muted")
         footer.setWordWrap(True)
         layout.addWidget(footer)
         self.setCentralWidget(central)
         self.setStyleSheet(_DARK_STYLESHEET)
         self._refresh_state()
+
+    def _toggle_immersive(self) -> None:
+        if self._immersive:
+            self._leave_immersive()
+            return
+        self._restore_maximized = self.isMaximized()
+        self._set_immersive_layout(True)
+        self.showFullScreen()
+
+    def _leave_immersive(self) -> None:
+        if not self._immersive:
+            return
+        self._set_immersive_layout(False)
+        if self._restore_maximized:
+            self.showMaximized()
+        else:
+            self.showNormal()
+
+    def _set_immersive_layout(self, enabled: bool) -> None:
+        self._immersive = enabled
+        self.status_card.set_cinematic(enabled)
+        self.status_card.setMaximumWidth(16777215 if enabled else 460)
+        self._chat_panel.setMaximumWidth(490 if enabled else 16777215)
+        self._body.setStretch(0, 4)
+        self._body.setStretch(1, 1 if enabled else 5)
+        self._chat_toggle.setVisible(enabled)
+        self._mic_note.setVisible(not enabled)
+        self._exit_shortcut.setEnabled(enabled)
+        self._fullscreen_button.setText("Exit fullscreen  Esc" if enabled else "Fullscreen  F11")
+        self._fullscreen_button.setToolTip(
+            "Return to the dashboard (Esc or F11)" if enabled else "Enter cinematic fullscreen mode (F11)"
+        )
+        self._footer.setText(
+            "F11 / Esc: exit fullscreen  ·  Ctrl+L: open conversation  ·  Private by default"
+            if enabled else "Session-only chat  ·  Photos stay local unless you approve cloud vision."
+        )
+        # In text-only mode, or when a draft exists, keep the composer available.
+        self._set_conversation_visible(not enabled or not self._voice_state.available or bool(self.text_input.text()))
+
+    def _set_conversation_visible(self, visible: bool) -> None:
+        self._chat_panel.setVisible(visible)
+        self._chat_toggle.setText("Hide conversation" if visible else "Show conversation")
+        self._refresh_preview()
+
+    def _toggle_conversation(self) -> None:
+        if self._immersive:
+            self._set_conversation_visible(self._chat_panel.isHidden())
+
+    def _focus_conversation(self) -> None:
+        self._set_conversation_visible(True)
+        self.text_input.setFocus()
+
+    def _set_preview(self, text: str, speaker: str = "FRIDAY") -> None:
+        line = " ".join(str(text).split())
+        if len(line) > 280:
+            line = line[:277].rstrip() + "…"
+        self._reply_preview.set_preview(f"{speaker}  ·  {line}" if line else "")
+        self._refresh_preview()
+
+    def _refresh_preview(self) -> None:
+        self._reply_preview.setVisible(
+            self._immersive and self._chat_panel.isHidden() and self._reply_preview.has_text()
+        )
 
     def _wire_events(self) -> None:
         self._bus.subscribe(EventType.RESPONSE_READY, self._on_response_ready)
@@ -283,6 +447,8 @@ class MainWindow(QMainWindow):
         self._mic_button.setEnabled(phase in {"idle", "listening"})
         self._mic_button.setText("Finish listening" if phase == "listening" else "Start listening")
         self._share_knowledge.setEnabled(not self._busy)
+        if self._immersive and not self._voice_state.available and self._chat_panel.isHidden():
+            self._set_conversation_visible(True)
 
     def _open_plugins_dialog(self) -> None:
         dialog = PluginsDialog(self._plugin_manager, parent=self)
@@ -291,6 +457,7 @@ class MainWindow(QMainWindow):
     def _open_settings_dialog(self) -> None:
         dialog = SettingsDialog(parent=self)
         dialog.exec()
+        self.status_card._orb.set_animated(bool(get_settings().get("gui.animations_enabled", True)))
 
     def _on_submit(self) -> None:
         text = self.text_input.text().strip()
@@ -368,13 +535,17 @@ class MainWindow(QMainWindow):
         if self._busy:
             return
         self.activity_log.clear()
+        self._reply_preview.set_preview("")
+        self._refresh_preview()
         self.text_input.clear()
         self._share_knowledge.setChecked(False)
         self._cloud_notice_accepted = False
         self.chat_cleared.emit()
 
     async def _on_response_ready(self, event: Event) -> None:
-        self.activity_log.add_entry(f"FRIDAY: {event.payload.get('text', '')}", kind="friday")
+        text = str(event.payload.get("text", ""))
+        self.activity_log.add_entry(f"FRIDAY: {text}", kind="friday")
+        self._set_preview(text)
 
     async def _on_state_event(self, event: Event) -> None:
         self._voice_state.apply(event.type.name)
@@ -382,15 +553,18 @@ class MainWindow(QMainWindow):
 
     async def _on_audio_level(self, event: Event) -> None:
         if self._voice_state.phase == "listening":
-            self.status_card.set_level(float(event.payload.get("level", 0)))
+            envelope = event.payload.get("envelope", ())
+            self.status_card.set_level(float(event.payload.get("level", 0)), envelope)
 
     async def _on_transcript_ready(self, event: Event) -> None:
         text = event.payload.get("text", "")
         self.activity_log.add_entry(f"You (voice): {text}", kind="user")
+        self._set_preview(text, "You")
         await self._on_state_event(event)
 
     async def _on_transcript_failed(self, event: Event) -> None:
         self.activity_log.add_entry("Could not understand audio", kind="error")
+        self._set_preview("Could not understand audio. Try again.")
         await self._on_state_event(event)
 
     async def _on_transcript_empty(self, event: Event) -> None:
@@ -401,19 +575,22 @@ class MainWindow(QMainWindow):
         text = event.payload.get("text", "")
         if text:
             self.activity_log.add_entry(f"FRIDAY: {text}", kind="friday")
+            self._set_preview(text)
 
 
 _DARK_STYLESHEET = """
 QMainWindow, QDialog, #Dashboard {
-    background-color: #0d1421;
+    background-color: #050b15;
     color: #ecf3ff;
     font-family: "Segoe UI";
     font-size: 13px;
 }
 QWidget { color: #ecf3ff; font-family: "Segoe UI"; font-size: 13px; }
 QLabel { background: transparent; }
-#Brand { font-size: 32px; font-weight: 700; }
+#Brand { font-size: 30px; font-weight: 700; color: #dffbff; }
 #StateTitle { font-size: 23px; font-weight: 600; }
+#ImmersiveStateTitle { font-size: 34px; font-weight: 600; }
+#ReplyPreview { color: #cfeaf2; font-size: 14px; padding: 7px 10px; }
 #SectionTitle { font-size: 18px; font-weight: 600; }
 #Muted { color: #9eacc3; font-size: 12px; }
 #PrivacyBadge {
@@ -421,12 +598,15 @@ QLabel { background: transparent; }
     border: 1px solid #27534d; border-radius: 14px; padding: 6px 12px;
 }
 #StatusCard, #ChatPanel {
-    background: #141e2e;
-    border: 1px solid #27364c;
+    background: #091321;
+    border: 1px solid #244258;
     border-radius: 16px;
 }
+#ImmersivePanel {
+    background: #070f1d; border: 1px solid #1b3449; border-radius: 16px;
+}
 QListWidget {
-    background: #101827; border: 1px solid #27364c;
+    background: #0b1524; border: 1px solid #27364c;
     border-radius: 12px; padding: 8px; outline: none;
 }
 QListWidget::item {
@@ -445,8 +625,10 @@ QPushButton {
 }
 QPushButton:hover { background: #30435d; }
 QPushButton:pressed { background: #142233; }
-QPushButton#Primary { background: #79e0d4; color: #0e292d; border-color: #79e0d4; }
-QPushButton#Primary:hover { background: #a0f2e4; }
+QPushButton#ModeButton { background: #102838; color: #89e5fa; border: 1px solid #2b6074; }
+QPushButton#ModeButton:hover { background: #19435b; }
+QPushButton#Primary { background: #63def0; color: #082834; border-color: #63def0; }
+QPushButton#Primary:hover { background: #a0f4ff; }
 QPushButton:disabled, QPushButton#Primary:disabled {
     background: #1b2534; border-color: #29364a; color: #748398;
 }

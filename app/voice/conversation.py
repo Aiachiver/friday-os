@@ -11,6 +11,7 @@ from app.core.config import get_settings
 from app.core.event_bus import Event, EventBus, EventType
 from app.utils.logger import get_logger
 from app.voice.audio_io import AudioStream, rms_energy
+from app.voice.meter import microphone_envelope
 from app.voice.stt.base import STTEngine
 from app.voice.wake_word.base import WakeWordEngine
 
@@ -200,9 +201,12 @@ class ConversationManager:
                     utterance_elapsed_s += frame_duration_s
 
                     energy = rms_energy(frame)
-                    # Only a transient, normalized level is shared with the UI.
-                    # No PCM data or spoken content is sent by this event.
-                    self._publish(EventType.AUDIO_LEVEL, {"level": min(1.0, energy * 8)})
+                    # Only transient normalized RMS levels go to the local HUD.
+                    # No PCM samples, transcripts or files are shared by this event.
+                    self._publish(EventType.AUDIO_LEVEL, {
+                        "level": min(1.0, energy * 8),
+                        "envelope": microphone_envelope(frame),
+                    })
                     if energy < self._silence_threshold:
                         silence_elapsed_s += frame_duration_s
                     else:

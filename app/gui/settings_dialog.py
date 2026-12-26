@@ -65,6 +65,13 @@ class _GeneralTab(QWidget):
         self._startup_checkbox = self._build_startup_checkbox()
         layout.addWidget(self._startup_checkbox)
 
+        self._animations_checkbox = QCheckBox("Animate the holographic voice core")
+        self._animations_checkbox.setChecked(bool(settings.get("gui.animations_enabled", True)))
+        self._animations_checkbox.setToolTip("Turn off visual motion for lower CPU usage; speech and chat still work.")
+        self._animations_checkbox.toggled.connect(
+            lambda enabled: get_settings().set_and_persist("gui.animations_enabled", enabled)
+        )
+        layout.addWidget(self._animations_checkbox)
         layout.addStretch()
 
     def _build_startup_checkbox(self) -> QWidget:

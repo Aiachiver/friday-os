@@ -137,6 +137,55 @@ class TestMainWindow:
         window.close()
 
 
+    @pytest.mark.asyncio
+    async def test_fullscreen_preserves_conversation_and_real_voice_state(self, qapp, temp_db, plugin_manager):
+        from app.gui.main_window import MainWindow
+
+        bus = EventBus()
+        window = MainWindow(bus=bus, voice_enabled=True, plugin_manager=plugin_manager)
+        window.show()
+        await bus.publish(Event(EventType.RESPONSE_READY, {"text": "A local reply."}))
+        window._fullscreen_shortcut.activated.emit()
+        qapp.processEvents()
+        assert window._immersive
+        assert window._chat_panel.isHidden()
+        assert window._reply_preview.has_text()
+        assert window._exit_shortcut.isEnabled()
+
+        await bus.publish(Event(EventType.THINKING_STARTED))
+        assert window.status_card._title.text() == "Processing"
+        assert window.status_card._orb._motion.phase == "thinking"
+        window._focus_chat_shortcut.activated.emit()
+        assert not window._chat_panel.isHidden()
+        assert window.activity_log.count() == 1
+        assert not window._reply_preview.isVisible()
+        await bus.publish(Event(EventType.THINKING_FINISHED))
+
+        window._exit_shortcut.activated.emit()
+        qapp.processEvents()
+        assert not window._immersive
+        assert not window._chat_panel.isHidden()
+        assert not window._exit_shortcut.isEnabled()
+        assert window.activity_log.item(0).text().endswith("A local reply.")
+        window._on_clear_chat()
+        assert not window._reply_preview.has_text()
+        window.close()
+
+    def test_fullscreen_keeps_text_mode_and_draft_available(self, qapp, temp_db, plugin_manager):
+        from app.gui.main_window import MainWindow
+
+        window = MainWindow(bus=EventBus(), voice_enabled=False, plugin_manager=plugin_manager)
+        window.show()
+        window.text_input.setText("A private draft")
+        window._toggle_immersive()
+        qapp.processEvents()
+        assert not window._chat_panel.isHidden()
+        assert window.text_input.text() == "A private draft"
+        window._leave_immersive()
+        assert window.text_input.text() == "A private draft"
+        window.close()
+
+
 class TestTray:
     def test_build_tray_constructs_without_crashing(self, qapp, temp_db, plugin_manager):
         from app.gui.main_window import MainWindow

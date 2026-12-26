@@ -228,3 +228,24 @@ PCM directly from memory. Piper and the voice models are separately installed;
 review [Piper licensing](https://github.com/OHF-Voice/piper1-gpl) and the individual
 [voice model cards](https://huggingface.co/rhasspy/piper-voices/tree/main) before
 redistributing them.
+
+### Cinematic mode
+
+Press **F11** or click **Fullscreen** to enter FRIDAY's holographic interface.
+The original animated core uses the actual microphone, transcription, processing,
+and speaking states. The cyan microphone trace displays measured RMS audio
+envelopes; the green speaking animation is a visual status effect, not output
+audio capture. No microphone data is sent to an AI provider by the visualizer.
+
+- **Esc / F11:** return to the regular dashboard.
+- **Show conversation / Ctrl+L:** open the same conversation, including private
+  text input, photo attachments and explicit cloud consent.
+- **Start listening / Finish listening:** record a command without the wake word.
+- **Test voice:** play a local speech sample; install the optional Piper voice
+  described above for neural female speech.
+- **Settings → General → Animate the holographic voice core:** turn visual motion
+  off for lower CPU usage. Voice and chat remain available.
+
+The conversation is not duplicated or persisted by fullscreen mode. Clearing it
+also clears the on-screen response preview. The interface uses native Qt drawing
+and requires no additional graphical dependencies or external visual assets.
