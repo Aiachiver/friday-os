@@ -769,11 +769,7 @@ class ToolRegistry:
                 "error": f"Unknown tool '{name}'",
             }
 
-        log.info(
-            "Executing tool {} with args {}",
-            name,
-            arguments,
-        )
+        log.info("Executing tool {}", name)
 
         try:
             if inspect.iscoroutinefunction(tool.handler):
@@ -786,9 +782,8 @@ class ToolRegistry:
 
         except TypeError as exc:
             log.warning(
-                "Tool {} received invalid arguments: {}",
+                "Tool {} received invalid arguments",
                 name,
-                exc,
             )
             return {
                 "success": False,

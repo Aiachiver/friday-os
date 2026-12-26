@@ -31,9 +31,16 @@ class EventType(Enum):
     LISTENING_STOPPED = auto()
     TRANSCRIPT_READY = auto()
     TRANSCRIPT_FAILED = auto()
+    TRANSCRIPT_EMPTY = auto()
+    AUDIO_LEVEL = auto()
+    VOICE_PREVIEW_REQUESTED = auto()
     RESPONSE_READY = auto()
     SPEAKING_STARTED = auto()
     SPEAKING_FINISHED = auto()
+    PHOTO_SUBMITTED = auto()
+    CHAT_CLEARED = auto()
+    THINKING_STARTED = auto()
+    THINKING_FINISHED = auto()
     COMMAND_SUBMITTED = auto()  # text typed directly in the GUI
     VOICE_ENGINE_ERROR = auto()
     SYSTEM_STATUS_CHANGED = auto()  # for tray/dashboard status indicator
@@ -48,7 +55,7 @@ class Event:
     payload: dict[str, Any] = field(default_factory=dict)
 
     def __repr__(self) -> str:
-        return f"Event({self.type.name}, payload={self.payload!r})"
+        return f"Event({self.type.name}, payload_keys={list(self.payload)})"
 
 
 Handler = Callable[[Event], Awaitable[None] | None]
@@ -87,7 +94,8 @@ class EventBus:
             log.debug("No subscribers for {}", event.type.name)
             return
 
-        log.debug("Publishing {} to {} handler(s)", event, len(handlers))
+        if event.type != EventType.AUDIO_LEVEL:
+            log.debug("Publishing {} to {} handler(s)", event, len(handlers))
 
         # Track (handler, awaitable) pairs together as they're discovered,
         # rather than building the awaitables list first and separately
@@ -134,3 +142,4 @@ class EventBus:
 # Process-wide singleton. Anything that needs to publish/subscribe imports
 # this rather than constructing its own EventBus.
 event_bus = EventBus()
+
