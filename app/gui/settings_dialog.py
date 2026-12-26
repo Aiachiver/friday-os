@@ -19,6 +19,7 @@ import tempfile
 
 from PySide6.QtWidgets import (
     QAbstractItemView,
+    QCheckBox,
     QComboBox,
     QDialog,
     QLabel,
@@ -99,6 +100,10 @@ class _VoiceTab(QWidget):
         self._tts_combo.currentTextChanged.connect(lambda v: self._persist("voice.tts_engine", v))
         layout.addWidget(self._tts_combo)
 
+        voice_note = QLabel("Private replies use an installed female Windows voice when available. "
+                            "The soft neural voice needs online voice permission.")
+        voice_note.setWordWrap(True)
+        layout.addWidget(voice_note)
         layout.addSpacing(12)
 
         layout.addWidget(QLabel("Speech recognition model size:"))
@@ -163,6 +168,60 @@ class _BrainTab(QWidget):
         order = [self._list.item(i).text() for i in range(self._list.count())]
         get_settings().set_and_persist("brain.provider_priority", order)
         log.info("AI provider priority updated: {}", order)
+
+
+class _PrivacyTab(QWidget):
+    def __init__(self) -> None:
+        super().__init__()
+        layout = QVBoxLayout(self)
+        note = QLabel(
+            "Private is the default. No automatic chat history is saved or sent to a provider. "
+            "Ask AI is separate, and sharing local knowledge or a photo requires explicit permission."
+        )
+        note.setWordWrap(True)
+        layout.addWidget(note)
+        self._add_option(
+            layout, "privacy.online_voice_enabled", "Soft neural female voice for cloud AI replies",
+            "This sends approved cloud AI replies to the external Edge speech service. "
+            "Private replies and photo/tool results never use online speech."
+        )
+        self._add_option(
+            layout, "privacy.voice_cloud_enabled", 'Allow voice command "ask AI …" to send text',
+            "Saying Ask AI will authorize that voice transcript for configured cloud providers. "
+            "Speech recognition can make mistakes. Keep this off for maximum privacy."
+        )
+        self._add_option(
+            layout, "privacy.cloud_session_context", "Include earlier Ask AI messages (RAM only)",
+            "Only earlier explicitly approved cloud messages are included, not private chat or local tool results."
+        )
+        note = QLabel(
+            "Your existing database, knowledge files, old logs and .env remain on disk. "
+            "FRIDAY does not encrypt or erase those files. External plugins and diagnostic file logging "
+            "are off by default; operating-system sync and third-party services have their own policies."
+        )
+        note.setWordWrap(True)
+        layout.addWidget(note)
+        layout.addStretch()
+
+    def _add_option(self, layout: QVBoxLayout, key: str, label: str, explanation: str) -> None:
+        box = QCheckBox(label)
+        box.setChecked(get_settings().get(key, key == "privacy.cloud_session_context") is True)
+        box.setToolTip(explanation)
+        layout.addWidget(box)
+
+        def change(checked: bool) -> None:
+            if checked and QMessageBox.question(
+                self, "Privacy permission", explanation,
+                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+                QMessageBox.StandardButton.No,
+            ) != QMessageBox.StandardButton.Yes:
+                box.blockSignals(True)
+                box.setChecked(False)
+                box.blockSignals(False)
+                return
+            get_settings().set_and_persist(key, checked)
+
+        box.toggled.connect(change)
 
 
 class _AboutTab(QWidget):
@@ -334,7 +393,7 @@ class SettingsDialog(QDialog):
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
         self.setWindowTitle("Settings")
-        self.resize(480, 420)
+        self.resize(560, 510)
 
         layout = QVBoxLayout(self)
 
@@ -342,6 +401,7 @@ class SettingsDialog(QDialog):
         tabs.addTab(_GeneralTab(), "General")
         tabs.addTab(_VoiceTab(), "Voice")
         tabs.addTab(_BrainTab(), "AI Brain")
+        tabs.addTab(_PrivacyTab(), "Privacy")
         tabs.addTab(_AboutTab(), "About")
         layout.addWidget(tabs, stretch=1)
 

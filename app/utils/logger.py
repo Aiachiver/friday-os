@@ -37,7 +37,7 @@ def configure_logging() -> None:
     retain_days = settings.get("logging.retain_days", 14)
 
     log_dir = settings.user_data_root / "logs"
-    log_dir.mkdir(parents=True, exist_ok=True)
+    file_logging = settings.get("privacy.diagnostic_file_logging", False) is True
 
     # Remove Loguru's default handler.
     logger.remove()
@@ -47,8 +47,10 @@ def configure_logging() -> None:
     if sys.stderr is not None:
         logger.add(
             sys.stderr,
-            level=log_level,
+            level="WARNING" if not file_logging else log_level,
             colorize=True,
+            backtrace=False,
+            diagnose=False,
             format=(
                 "<green>{time:YYYY-MM-DD HH:mm:ss}</green> | "
                 "<level>{level: <8}</level> | "
@@ -57,17 +59,19 @@ def configure_logging() -> None:
             ),
         )
 
-    # Always keep a file log for the installed application.
-    logger.add(
-        log_dir / "friday.log",
-        level=log_level,
-        rotation=f"{rotate_mb} MB",
-        retention=f"{retain_days} days",
-        compression="zip",
-        encoding="utf-8",
-        backtrace=True,
-        diagnose=False,
-    )
+    # Diagnostic files are opt-in. Previously written logs are not deleted.
+    if file_logging:
+        log_dir.mkdir(parents=True, exist_ok=True)
+        logger.add(
+            log_dir / "friday.log",
+            level=log_level,
+            rotation=f"{rotate_mb} MB",
+            retention=f"{retain_days} days",
+            compression="zip",
+            encoding="utf-8",
+            backtrace=False,
+            diagnose=False,
+        )
 
     _CONFIGURED = True
 

@@ -182,6 +182,7 @@ class ConversationManager:
                             sample_rate,
                         )
 
+                        stream.discard_pending()
                         state = _State.LISTENING_FOR_WAKE_WORD
                         utterance_buffer.clear()
                         silence_elapsed_s = 0.0

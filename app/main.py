@@ -95,7 +95,7 @@ def main() -> int:
     log.info("Active AI providers (priority order): {}", provider_router.active_providers or "none")
 
     log.info("Loading memory (conversation history + long-term facts)...")
-    memory = MemoryManager()
+    memory = MemoryManager(load_history=False)
 
     browser = BrowserController(headless=False)
     tools = ToolRegistry(memory=memory, browser=browser, provider_router=provider_router)
@@ -107,7 +107,10 @@ def main() -> int:
     # folder a user is meant to drop files into must live in the writable
     # per-user data location, not next to the (possibly read-only)
     # installed application. See Settings.user_data_root's docstring.
-    external_plugins_dir = settings.user_data_root / "plugins"
+    external_plugins_dir = (
+        settings.user_data_root / "plugins"
+        if settings.get("privacy.external_plugins_enabled", False) is True else None
+    )
     plugin_manager = PluginManager(tool_registry=tools, external_plugins_dir=external_plugins_dir)
     plugin_records = plugin_manager.discover_and_load()
     for record in plugin_records:
@@ -133,6 +136,23 @@ def main() -> int:
         asyncio.ensure_future(event_bus.publish(Event(EventType.COMMAND_SUBMITTED, payload={"text": text})))
 
     window.command_submitted.connect(_on_command_submitted)
+
+    def _on_cloud_command(text: str, share_knowledge: bool) -> None:
+        asyncio.ensure_future(event_bus.publish(Event(
+            EventType.COMMAND_SUBMITTED, payload={"text": text, "cloud": True, "share_knowledge": share_knowledge}
+        )))
+
+    def _on_photo_submitted(path: str, cloud: bool, question: str) -> None:
+        asyncio.ensure_future(event_bus.publish(Event(
+            EventType.PHOTO_SUBMITTED, payload={"path": path, "cloud": cloud, "question": question}
+        )))
+
+    def _on_chat_cleared() -> None:
+        asyncio.ensure_future(event_bus.publish(Event(EventType.CHAT_CLEARED)))
+
+    window.cloud_command_submitted.connect(_on_cloud_command)
+    window.photo_submitted.connect(_on_photo_submitted)
+    window.chat_cleared.connect(_on_chat_cleared)
 
     tray = build_tray(app, window)  # noqa: F841 — kept alive by reference; Qt would GC it otherwise
 

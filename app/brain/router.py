@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 from time import monotonic
 from typing import Any
 
@@ -12,6 +13,7 @@ from app.brain.providers.base import (
 )
 from app.brain.providers.openai_compatible import OpenAICompatibleProvider
 from app.core.config import get_settings
+from app.core.privacy import CloudScope, allows_cloud, cloud_scope
 from app.utils.logger import get_logger
 
 log = get_logger(__name__)
@@ -39,7 +41,7 @@ _PROVIDER_REGISTRY: dict[str, dict[str, Any]] = {
         "default_model": "meta-llama/Llama-3.3-70B-Instruct-Turbo",
     },
     "openai": {
-        "base_url": None,
+        "base_url": "https://api.openai.com/v1",
         "secret_attr": "openai_api_key",
         "default_model": "gpt-4o-mini",
     },
@@ -52,16 +54,25 @@ _PROVIDER_REGISTRY: dict[str, dict[str, Any]] = {
 
 
 class ProviderRouter:
-    def __init__(self, providers: list[LLMProvider]) -> None:
+    def __init__(self, providers: list[LLMProvider], request_budget: float = 25.0) -> None:
         if not providers:
             raise ValueError("No AI providers are configured.")
 
         self._providers = providers
         self._cooldown_until: dict[str, float] = {}
+        self._request_budget = request_budget
 
     @property
     def active_providers(self) -> list[str]:
         return [provider.name for provider in self._providers]
+
+    @property
+    def has_local_provider(self) -> bool:
+        return any(getattr(provider, "is_local", False) is True for provider in self._providers)
+
+    @property
+    def cloud_providers(self) -> list[str]:
+        return [provider.name for provider in self._providers if getattr(provider, "is_local", False) is not True]
 
     async def complete(
         self,
@@ -70,6 +81,7 @@ class ProviderRouter:
         temperature: float = 0.6,
     ) -> LLMResponse:
         last_error: Exception | None = None
+        deadline = monotonic() + self._request_budget
 
         # Keep a tool conversation on its originating provider when possible.
         origin = next(
@@ -77,8 +89,18 @@ class ProviderRouter:
              if call.provider_name),
             "",
         )
+        has_images = any(message.image_urls for message in messages)
         ordered = sorted(self._providers, key=lambda provider: provider.name != origin)
+        # Photo permission is deliberately separate from ordinary chat.
+        # One cloud vision provider per photo request, no silent image failover.
+        if cloud_scope() == CloudScope.PHOTO:
+            ordered = [p for p in ordered if p.name in {"gemini", "openai", "openrouter"}]
         for provider in ordered:
+            local = getattr(provider, "is_local", False) is True
+            if local and cloud_scope() != CloudScope.NONE:
+                continue
+            if not local and not allows_cloud(has_images=has_images):
+                continue
             if self._cooldown_until.get(provider.name, 0.0) > monotonic():
                 continue
             # Gemini's thought signatures cannot be generated for other providers' tool calls.
@@ -87,12 +109,18 @@ class ProviderRouter:
                 for message in messages for call in message.tool_calls
             ):
                 continue
+            remaining = deadline - monotonic()
+            if remaining <= 0:
+                break
             try:
-                return await provider.complete(
-                    messages,
-                    tools=tools,
-                    temperature=temperature,
+                return await asyncio.wait_for(
+                    provider.complete(messages, tools=tools, temperature=temperature),
+                    timeout=remaining,
                 )
+            except TimeoutError:
+                self._cooldown_until[provider.name] = monotonic() + 10
+                last_error = LLMProviderError("Response deadline exceeded")
+                break
             except LLMProviderError as exc:
                 last_error = exc
                 if exc.retry_after > 0:
@@ -100,10 +128,14 @@ class ProviderRouter:
                 log.warning(
                     "Provider {} failed, trying next: {}",
                     provider.name,
-                    exc,
+                    type(exc).__name__,
                 )
+                if cloud_scope() == CloudScope.PHOTO:
+                    break
 
         if last_error is None:
+            if cloud_scope() == CloudScope.NONE:
+                raise LLMProviderError("No available local model; cloud processing requires permission.")
             raise LLMProviderError("All compatible providers are cooling down or unavailable.")
         raise LLMProviderError(
             f"All available providers failed. "
@@ -201,4 +233,4 @@ def build_provider_router() -> ProviderRouter:
         )
         return NoProvidersConfiguredRouter()
 
-    return ProviderRouter(providers)
+    return ProviderRouter(providers, request_budget=max(5.0, float(settings.get("brain.request_budget_seconds", 25))))

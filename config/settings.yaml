@@ -21,9 +21,13 @@ voice:
   stt_model_size: "base"         # tiny | base | small | medium | large-v3
   stt_device: "cpu"              # cpu | cuda
   stt_compute_type: "int8"       # int8 (cpu) | float16 (cuda) | float32
-  stt_language: "en"             # null/omit to auto-detect (slower)
+  stt_language: null             # auto-detect for English/Hindi/Hinglish
   tts_engine: "edge_tts"         # edge_tts | pyttsx3 (piper | elevenlabs later)
   edge_voice: "en-IN-NeerjaNeural"
+  offline_voice_id: null        # auto-select an installed female voice
+  offline_voice_rate: 170
+  wake_silence_threshold: 0.004
+  wake_acknowledgement: false
   language: "en-IN"
   fallback_language: "hi-IN"
   offline_mode: false
@@ -39,8 +43,16 @@ brain:
     - together
     - openai
   max_context_messages: 12
-  provider_timeout_seconds: 15
+  provider_timeout_seconds: 12
+  request_budget_seconds: 25
   temperature: 0.6
+
+privacy:
+  online_voice_enabled: false  # opt in; only approved cloud AI replies use Edge
+  voice_cloud_enabled: false   # opt in to saying "ask AI" for a cloud turn
+  external_plugins_enabled: false
+  diagnostic_file_logging: false
+  cloud_session_context: true  # only prior explicitly approved cloud turns
 
 memory:
   short_term_turns: 20

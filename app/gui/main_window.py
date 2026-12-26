@@ -16,13 +16,17 @@ from pathlib import Path
 from PySide6.QtCore import Qt, Signal
 from PySide6.QtGui import QColor, QFont, QIcon
 from PySide6.QtWidgets import (
+    QCheckBox,
+    QFileDialog,
     QFrame,
     QHBoxLayout,
+    QInputDialog,
     QLabel,
     QLineEdit,
     QListWidget,
     QListWidgetItem,
     QMainWindow,
+    QMessageBox,
     QPushButton,
     QVBoxLayout,
     QWidget,
@@ -93,6 +97,8 @@ class ActivityLog(QListWidget):
         else:
             item.setForeground(QColor("#9AA4B2"))
         self.addItem(item)
+        if self.count() > 200:
+            self.takeItem(0)
         self.scrollToBottom()
 
 
@@ -101,16 +107,22 @@ class MainWindow(QMainWindow):
     # doesn't import Qt at all — main.py bridges this signal to a real
     # COMMAND_SUBMITTED event on the bus, keeping Qt out of core/.
     command_submitted = Signal(str)
+    cloud_command_submitted = Signal(str, bool)
+    photo_submitted = Signal(str, bool, str)
+    chat_cleared = Signal()
 
     def __init__(self, bus: EventBus, voice_enabled: bool, plugin_manager: PluginManager) -> None:
         super().__init__()
         self._bus = bus
         self._plugin_manager = plugin_manager
+        self._voice_enabled = voice_enabled
+        self._busy = False
+        self._cloud_notice_accepted = False
         self.setWindowTitle(f"FRIDAY OS v{__version__}")
         icon_path = Path(__file__).resolve().parent / "assets" / "icons" / "app_icon.png"
         if icon_path.exists():
             self.setWindowIcon(QIcon(str(icon_path)))
-        self.resize(720, 560)
+        self.resize(800, 600)
         self._build_ui(voice_enabled)
         self._wire_events()
 
@@ -140,7 +152,12 @@ class MainWindow(QMainWindow):
                 "Voice input disabled — wake word not configured. Text mode only.",
             )
 
-        log_label = QLabel("Activity")
+        privacy_label = QLabel("Private by default · local voice · chat stays in this session")
+        privacy_label.setStyleSheet("color: #68DCC4; font-size: 12px;")
+        privacy_label.setWordWrap(True)
+        layout.addWidget(privacy_label)
+
+        log_label = QLabel("Conversation")
         log_label.setStyleSheet("color: #9AA4B2; font-weight: bold;")
         layout.addWidget(log_label)
 
@@ -149,18 +166,37 @@ class MainWindow(QMainWindow):
 
         input_row = QHBoxLayout()
         self.text_input = QLineEdit()
-        self.text_input.setPlaceholderText("Type a command (works even without a mic)...")
+        self.text_input.setPlaceholderText("Talk to FRIDAY privately…")
         self.text_input.returnPressed.connect(self._on_submit)
-        send_button = QPushButton("Send")
-        send_button.clicked.connect(self._on_submit)
+        self._send_button = QPushButton("Private")
+        self._send_button.clicked.connect(self._on_submit)
+        self._cloud_button = QPushButton("Ask AI")
+        self._cloud_button.clicked.connect(self._on_cloud_submit)
         input_row.addWidget(self.text_input, stretch=1)
-        input_row.addWidget(send_button)
+        input_row.addWidget(self._send_button)
+        input_row.addWidget(self._cloud_button)
         layout.addLayout(input_row)
+
+        action_row = QHBoxLayout()
+        self._photo_button = QPushButton("Photo")
+        self._photo_button.clicked.connect(self._on_photo)
+        action_row.addWidget(self._photo_button)
+        clear_button = QPushButton("Clear chat")
+        clear_button.clicked.connect(self._on_clear_chat)
+        action_row.addWidget(clear_button)
+        self._share_knowledge = QCheckBox("Share relevant knowledge with next Ask AI")
+        self._share_knowledge.setToolTip("Off by default. This may send selected saved facts or knowledge passages.")
+        action_row.addWidget(self._share_knowledge)
+        action_row.addStretch()
+        layout.addLayout(action_row)
 
         self.setCentralWidget(central)
         self.setStyleSheet(_DARK_STYLESHEET)
 
     def _wire_events(self) -> None:
+        self._bus.subscribe(EventType.RESPONSE_READY, self._on_response_ready)
+        self._bus.subscribe(EventType.THINKING_STARTED, self._on_thinking_started)
+        self._bus.subscribe(EventType.THINKING_FINISHED, self._on_thinking_finished)
         self._bus.subscribe(EventType.WAKE_WORD_DETECTED, self._on_wake_word)
         self._bus.subscribe(EventType.LISTENING_STARTED, self._on_listening_started)
         self._bus.subscribe(EventType.LISTENING_STOPPED, self._on_listening_stopped)
@@ -179,11 +215,106 @@ class MainWindow(QMainWindow):
 
     def _on_submit(self) -> None:
         text = self.text_input.text().strip()
-        if not text:
+        if not text or self._busy:
             return
         self.text_input.clear()
-        self.activity_log.add_entry(f"You (typed): {text}", kind="user")
+        self._share_knowledge.setChecked(False)
+        self.activity_log.add_entry(f"You (private): {text}", kind="user")
         self.command_submitted.emit(text)
+
+    def _on_cloud_submit(self) -> None:
+        text = self.text_input.text().strip()
+        if not text or self._busy:
+            return
+        share = self._share_knowledge.isChecked()
+        if not self._cloud_notice_accepted or share:
+            disclosure = (
+                "Ask AI sends your message and, if enabled, earlier Ask AI messages "
+                "from this session to configured external AI providers. "
+                "They may retain or process that data. Private chat, local tool results "
+                "and photos are not automatically shared."
+            )
+            if share:
+                disclosure += "\n\nYou also chose to share relevant saved facts and knowledge passages for this turn."
+            disclosure += "\n\nDon't send passwords, credentials or sensitive content. Continue?"
+            answer = QMessageBox.question(
+                self, "Cloud AI permission", disclosure,
+                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+                QMessageBox.StandardButton.No,
+            )
+            if answer != QMessageBox.StandardButton.Yes:
+                return
+            self._cloud_notice_accepted = True
+        self.text_input.clear()
+        self._share_knowledge.setChecked(False)
+        self.activity_log.add_entry(f"You (cloud AI): {text}", kind="user")
+        self.cloud_command_submitted.emit(text, share)
+
+    def _on_photo(self) -> None:
+        if self._busy:
+            return
+        path, _ = QFileDialog.getOpenFileName(
+            self, "Choose a photo", "", "Images (*.png *.jpg *.jpeg *.webp *.bmp *.gif)"
+        )
+        if not path:
+            return
+        choice = QMessageBox(self)
+        choice.setWindowTitle("Photo privacy")
+        choice.setText("Read this photo locally or explicitly send it for cloud vision?")
+        choice.setInformativeText(
+            "Local inspection reads text with Tesseract and image dimensions. "
+            "Cloud vision sends the image pixels to one configured vision provider, "
+            "which may retain or process them. Metadata is removed before sending."
+        )
+        local_button = choice.addButton("Read locally", QMessageBox.ButtonRole.AcceptRole)
+        cloud_button = choice.addButton("Send to cloud vision", QMessageBox.ButtonRole.ActionRole)
+        choice.addButton(QMessageBox.StandardButton.Cancel)
+        choice.setDefaultButton(local_button)
+        choice.exec()
+        clicked = choice.clickedButton()
+        if clicked not in (local_button, cloud_button):
+            return
+        cloud = clicked == cloud_button
+        question = ""
+        if cloud:
+            question, ok = QInputDialog.getText(
+                self, "Cloud vision question", "What should the AI look for? (optional)"
+            )
+            if not ok:
+                return
+        self.activity_log.add_entry("Photo selected: " + ("cloud vision approved" if cloud else "local inspection"))
+        self.photo_submitted.emit(path, cloud, question)
+
+    def _on_clear_chat(self) -> None:
+        if self._busy:
+            return
+        self.activity_log.clear()
+        self.text_input.clear()
+        self._share_knowledge.setChecked(False)
+        self._cloud_notice_accepted = False
+        self.chat_cleared.emit()
+
+    async def _on_response_ready(self, event: Event) -> None:
+        self.activity_log.add_entry(f"FRIDAY: {event.payload.get('text', '')}", kind="friday")
+
+    async def _on_thinking_started(self, event: Event) -> None:
+        self._busy = True
+        for button in (self._send_button, self._cloud_button, self._photo_button):
+            button.setEnabled(False)
+        self.status_card.set_status("listening", "Thinking…")
+
+    async def _on_thinking_finished(self, event: Event) -> None:
+        self._busy = False
+        for button in (self._send_button, self._cloud_button, self._photo_button):
+            button.setEnabled(True)
+        self._set_idle()
+
+    def _set_idle(self) -> None:
+        if self._voice_enabled:
+            self.status_card.set_status("idle", 'Listening for wake word: "Friday"')
+        else:
+            self.status_card.set_status("disabled", "Text mode · ready")
+
 
     # --- event bus handlers (called on the asyncio/Qt loop thread) --------
 
@@ -202,8 +333,7 @@ class MainWindow(QMainWindow):
         self.activity_log.add_entry(f"You (voice): {text}", kind="user")
 
     async def _on_transcript_failed(self, event: Event) -> None:
-        error = event.payload.get("error", "unknown error")
-        self.activity_log.add_entry(f"Could not understand audio ({error})", kind="error")
+        self.activity_log.add_entry("Could not understand audio", kind="error")
 
     async def _on_speaking_started(self, event: Event) -> None:
         text = event.payload.get("text", "")
@@ -211,7 +341,7 @@ class MainWindow(QMainWindow):
         self.activity_log.add_entry(f"FRIDAY: {text}", kind="friday")
 
     async def _on_speaking_finished(self, event: Event) -> None:
-        self.status_card.set_status("idle", 'Listening for wake word: "Friday"')
+        self._set_idle()
 
 
 _DARK_STYLESHEET = """

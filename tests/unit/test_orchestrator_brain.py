@@ -88,6 +88,9 @@ class AlwaysFailsRouter:
 def _make_orchestrator(router, tools: ToolRegistry | None = None):
     bus = EventBus()
     tts = FakeTTSEngine()
+    async def displayed(event):
+        tts.spoken.append((event.payload["text"], Emotion.NORMAL))
+    bus.subscribe(EventType.RESPONSE_READY, displayed)
     memory = FakeMemory()
     tools = tools or ToolRegistry(memory=memory, browser=BrowserController(), provider_router=router)
     orchestrator = Orchestrator(
@@ -108,10 +111,10 @@ async def test_simple_reply_with_no_tool_calls():
 
     # "explain quantum computing" doesn't match any fast-path rule, so it
     # goes to the (scripted) brain.
-    await bus.publish(Event(EventType.TRANSCRIPT_READY, payload={"text": "explain quantum computing"}))
+    await bus.publish(Event(EventType.COMMAND_SUBMITTED, payload={"text": "explain quantum computing", "cloud": True}))
 
     assert tts.spoken[-1][0] == "I can help with that."
-    assert memory.assistant_messages[-1] == "I can help with that."
+    assert memory.assistant_messages == []
 
 
 @pytest.mark.asyncio
@@ -125,7 +128,7 @@ async def test_non_destructive_tool_call_executes_automatically():
     )
     bus, tts, memory, _ = _make_orchestrator(router)
 
-    await bus.publish(Event(EventType.TRANSCRIPT_READY, payload={"text": "what's the exact timestamp"}))
+    await bus.publish(Event(EventType.COMMAND_SUBMITTED, payload={"text": "what's the exact timestamp", "cloud": True}))
 
     assert router.call_count == 2  # one to request the tool, one to respond after the result
     assert tts.spoken[-1][0] == "It's right now."
@@ -137,11 +140,11 @@ async def test_destructive_tool_call_asks_for_confirmation_and_does_not_execute_
         target = Path(tmp) / "important.docx"
         target.write_text("do not delete me yet")
 
-        tool_call = ToolCall(id="call_1", name="delete_file", arguments={"path": str(target)})
+        tool_call = ToolCall(id="call_1", name="delete_file", arguments={"path": str(target), "permanent": True})
         router = ScriptedProviderRouter([LLMResponse(content="", tool_calls=[tool_call])])
         bus, tts, memory, orchestrator = _make_orchestrator(router)
 
-        await bus.publish(Event(EventType.TRANSCRIPT_READY, payload={"text": f"permanently delete {target}"}))
+        await bus.publish(Event(EventType.COMMAND_SUBMITTED, payload={"text": f"permanently delete {target}", "cloud": True}))
 
         # Should have asked a confirmation question, NOT deleted the file.
         assert target.exists()
@@ -155,23 +158,23 @@ async def test_confirming_pending_deletion_executes_it():
         target = Path(tmp) / "important.docx"
         target.write_text("do not delete me yet")
 
-        tool_call = ToolCall(id="call_1", name="delete_file", arguments={"path": str(target)})
+        tool_call = ToolCall(id="call_1", name="delete_file", arguments={"path": str(target), "permanent": True})
         router = ScriptedProviderRouter(
             [
                 LLMResponse(content="", tool_calls=[tool_call]),  # initial request -> triggers confirmation
-                LLMResponse(content="Done — it's permanently deleted."),  # follow-up after execution
             ]
         )
         bus, tts, memory, orchestrator = _make_orchestrator(router)
 
-        await bus.publish(Event(EventType.TRANSCRIPT_READY, payload={"text": f"permanently delete {target}"}))
+        await bus.publish(Event(EventType.COMMAND_SUBMITTED, payload={"text": f"permanently delete {target}", "cloud": True}))
         assert target.exists()  # still not deleted yet
 
         await bus.publish(Event(EventType.TRANSCRIPT_READY, payload={"text": "yes, go ahead"}))
 
         assert not target.exists()  # now it's gone
         assert orchestrator._pending_confirmation is None
-        assert tts.spoken[-1][0] == "Done — it's permanently deleted."
+        assert "Local tool results" in tts.spoken[-1][0]
+        assert router.call_count == 1
 
 
 @pytest.mark.asyncio
@@ -180,11 +183,11 @@ async def test_declining_pending_deletion_does_not_execute_it():
         target = Path(tmp) / "important.docx"
         target.write_text("do not delete me")
 
-        tool_call = ToolCall(id="call_1", name="delete_file", arguments={"path": str(target)})
+        tool_call = ToolCall(id="call_1", name="delete_file", arguments={"path": str(target), "permanent": True})
         router = ScriptedProviderRouter([LLMResponse(content="", tool_calls=[tool_call])])
         bus, tts, memory, orchestrator = _make_orchestrator(router)
 
-        await bus.publish(Event(EventType.TRANSCRIPT_READY, payload={"text": f"permanently delete {target}"}))
+        await bus.publish(Event(EventType.COMMAND_SUBMITTED, payload={"text": f"permanently delete {target}", "cloud": True}))
         await bus.publish(Event(EventType.TRANSCRIPT_READY, payload={"text": "no, don't"}))
 
         assert target.exists()  # never deleted
@@ -198,11 +201,11 @@ async def test_ambiguous_confirmation_reply_does_not_execute():
         target = Path(tmp) / "important.docx"
         target.write_text("do not delete me")
 
-        tool_call = ToolCall(id="call_1", name="delete_file", arguments={"path": str(target)})
+        tool_call = ToolCall(id="call_1", name="delete_file", arguments={"path": str(target), "permanent": True})
         router = ScriptedProviderRouter([LLMResponse(content="", tool_calls=[tool_call])])
         bus, tts, memory, orchestrator = _make_orchestrator(router)
 
-        await bus.publish(Event(EventType.TRANSCRIPT_READY, payload={"text": f"permanently delete {target}"}))
+        await bus.publish(Event(EventType.COMMAND_SUBMITTED, payload={"text": f"permanently delete {target}", "cloud": True}))
         await bus.publish(Event(EventType.TRANSCRIPT_READY, payload={"text": "maybe later"}))
 
         assert target.exists()  # ambiguous reply must never be treated as consent
@@ -213,9 +216,9 @@ async def test_ambiguous_confirmation_reply_does_not_execute():
 async def test_brain_outage_gives_honest_spoken_error():
     bus, tts, memory, _ = _make_orchestrator(AlwaysFailsRouter())
 
-    await bus.publish(Event(EventType.TRANSCRIPT_READY, payload={"text": "write me a poem about the sea"}))
+    await bus.publish(Event(EventType.COMMAND_SUBMITTED, payload={"text": "write me a poem about the sea", "cloud": True}))
 
-    assert "trouble reaching" in tts.spoken[-1][0]
+    assert "authorized AI provider" in tts.spoken[-1][0]
 
 
 @pytest.mark.asyncio

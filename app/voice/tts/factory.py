@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from app.core.config import get_settings
+from app.core.privacy import allows_online_voice
 from app.utils.logger import get_logger
 from app.voice.tts.base import Emotion, TTSEngine
 from app.voice.tts.edge_tts_engine import EdgeTTSEngine
@@ -19,10 +20,13 @@ class FallbackTTSEngine(TTSEngine):
         text: str,
         emotion: Emotion = Emotion.NORMAL,
     ) -> None:
+        if isinstance(self.primary, EdgeTTSEngine) and not allows_online_voice():
+            await self.fallback.speak(text, emotion)
+            return
         try:
             await self.primary.speak(text, emotion)
         except Exception:
-            log.exception(
+            log.warning(
                 "Primary TTS failed. Using fallback: {}",
                 type(self.fallback).__name__,
             )
@@ -41,7 +45,10 @@ def build_tts_engine() -> TTSEngine:
         "en-IN-NeerjaNeural",
     )
 
-    fallback = Pyttsx3Engine()
+    fallback = Pyttsx3Engine(
+        voice_id=settings.get("voice.offline_voice_id", None),
+        base_rate=int(settings.get("voice.offline_voice_rate", 170)),
+    )
 
     if engine_name == "pyttsx3":
         log.info("TTS engine: pyttsx3")

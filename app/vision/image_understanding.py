@@ -10,6 +10,7 @@ next provider — no vision-specific error handling needed anywhere here.
 
 from __future__ import annotations
 
+import asyncio
 from typing import Any
 
 from app.brain.providers.base import LLMProviderError, Message
@@ -27,7 +28,7 @@ _DEFAULT_QUESTION = (
 
 async def describe_image(image_path: str, question: str | None, provider_router: ProviderRouter) -> dict[str, Any]:
     try:
-        data_url = encode_image_to_data_url(image_path)
+        data_url = await asyncio.to_thread(encode_image_to_data_url, image_path)
     except FileNotFoundError as exc:
         return {"success": False, "error": str(exc)}
     except (ValueError, OSError) as exc:
@@ -39,13 +40,11 @@ async def describe_image(image_path: str, question: str | None, provider_router:
     try:
         response = await provider_router.complete(messages, temperature=0.4)
     except LLMProviderError as exc:
-        log.warning("describe_image failed on all providers: {}", exc)
+        log.warning("Image analysis unavailable: {}", type(exc).__name__)
         return {
             "success": False,
             "error": (
-                "None of the configured AI providers could analyze this image — the active "
-                "model may not support vision. Try a vision-capable model like gpt-4o-mini or "
-                "gemini-2.0-flash (see docs/architecture/VISION_SETUP.md)."
+                "Image analysis unavailable. Cloud vision requires separate approval and a configured vision provider."
             ),
         }
 

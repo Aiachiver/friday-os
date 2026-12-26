@@ -1,6 +1,12 @@
 # Environment
 .env
+.env.*
+!.env.example
 *.env.local
+*.pem
+*.key
+*.pfx
+*.p12
 
 # Python
 __pycache__/
@@ -13,11 +19,14 @@ dist/
 
 # Data / runtime (never commit user data, DB, logs, vector store, models)
 data/db/*.db
+data/db/*.db-*
+data/spotify_token_cache.json
 data/vector_store/*
 data/user_files/*
 !data/vector_store/.gitkeep
 !data/user_files/.gitkeep
-logs/*.log
+logs/*
+!logs/.gitkeep
 
 # Model weights (Whisper/Vosk/Piper models downloaded at runtime)
 *.bin

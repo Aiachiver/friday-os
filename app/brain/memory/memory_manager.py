@@ -13,7 +13,7 @@ from app.utils.logger import get_logger
 log = get_logger(__name__)
 
 class MemoryManager:
-    def __init__(self) -> None:
+    def __init__(self, *, load_history: bool = True) -> None:
         settings = get_settings()
 
         self._max_turns = settings.get("memory.short_term_turns", 20)
@@ -32,7 +32,8 @@ class MemoryManager:
             self._conversation_id = conversation.id
 
         self._buffer: list[Message] = []
-        self._load_recent_history()
+        if load_history:
+            self._load_recent_history()
 
     def _load_recent_history(self) -> None:
         with get_session() as session:

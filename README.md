@@ -70,34 +70,76 @@ See `ARCHITECTURE.md` for the full explanation. Short version:
 - `app/data/` — SQLAlchemy models + repositories
 - `installer/` — PyInstaller + Inno Setup packaging (Phase 7)
 
-## Faster brain and local RAG (next release)
+## Privacy-first assistant (next release)
 
-FRIDAY retrieves relevant saved facts and personal reference documents before
-asking the AI model. Retrieval uses local BM25 keyword ranking, without a vector
-database, embedding API, or another model download.
+The dashboard separates ordinary **Private** chat from **Ask AI**.
 
-1. Create a folder named `knowledge` in the project directory (source run) or
-   `%LOCALAPPDATA%\FridayOS\knowledge` (installed app).
-2. Add UTF-8 `.txt` or `.md` notes you want FRIDAY to use, such as project details
-   or your study notes. Ask FRIDAY a question about their contents.
-3. Edit or remove a note to update the knowledge base. Changes are detected
-   automatically; no rebuilding or retraining is needed.
+- **Private** (Enter or the Private button): does not send the text to a
+  cloud LLM or online speech service. Common commands (greetings, time,
+  open apps, volume/brightness) work locally. Local keyword RAG can show
+  matching saved knowledge. A configured loopback Ollama model can reason
+  locally; otherwise private generative chat is limited. No extra model
+  download is required for basic functions, retrieval or local OCR.
+- **Ask AI**: sends the current user message, and optionally earlier
+  explicitly approved Ask AI messages from RAM, to configured AI providers.
+  Their privacy/retention policies apply. Private chat, saved chat history
+  from older versions, photos and local tool results are not included.
+  The separate knowledge checkbox grants one-time permission to include
+  relevant saved facts and passages. Likely credentials are rejected,
+  but detection is best-effort, not a guarantee.
+- **Photo**: choose a local image and default to Read locally (dimensions
+  and optional Tesseract OCR; no cloud request). For visual scene
+  understanding, explicitly choose Send to cloud vision. That sends one
+  re-encoded image, with metadata stripped, to a single compatible cloud
+  provider, along with the optional question. Image pixels can still
+  reveal private information. No photo contents enter later chat context.
+- **Actions**: the AI can propose tools; device/data access and mutations
+  require a local confirmation with exact arguments and a 90-second expiry.
+  Results are displayed locally, not automatically sent back to a cloud
+  model. Public-data queries can receive a normal AI follow-up. Some
+  previous automatic multi-step workflows now need separate approvals.
+- **Clear chat** clears session chat and pending actions; nothing new is
+  automatically written to the conversation database. It does not erase
+  older database records, saved facts, existing notes, logs, or documents.
+- **Settings → Privacy**: enable soft Neerja neural speech for explicitly
+  approved cloud answers (this sends the reply to Edge TTS), or opt in to
+  saying "ask AI ..." for a cloud voice request. Both are off by default.
+  Private speech uses a locally installed female SAPI voice when one is
+  available; the sound depends on the Windows voice pack. No private reply
+  is sent to Edge TTS. Photo and local tool results are display-only.
 
-Only the dedicated folder is scanned (up to 24 files, 64 KiB each). Selected,
-source-labelled passages and saved facts are sent to the configured AI provider
-when relevant. Do **not** put API keys, passwords, or sensitive documents there.
-Set `memory.rag_documents_enabled: false` to disable document retrieval.
-Set `memory.long_term_enabled: false` to disable saved fact retrieval separately.
-The retrieval budget, context window, and provider timeout are configurable in
-`config/settings.yaml` (or `user_settings.yaml` in the app data directory).
+### Local knowledge (RAG)
 
-Simple greetings, identity, time and date requests use local replies; normal
-automation retains all registered tools. Provider retries are handled by the
-router, which temporarily skips unavailable providers and avoids repeatedly
-executing identical tool calls within a turn.
+Create the `knowledge` folder in the project directory (source run) or
+`%LOCALAPPDATA%\FridayOS\knowledge` (installed app). Add UTF-8 `.txt` or
+`.md` notes you want FRIDAY to use. Ask a private question matching the
+notes. For explicit persistent facts, type `remember editor = VS Code`;
+`forget editor` removes that personal fact.
 
-This section describes source changes for the next release; the published
-v0.6.1 installer below does not contain them.
+Retrieval is local BM25 keyword ranking, not semantic embeddings; it
+scans up to 24 files of 64 KiB each, detects edits and removals, and
+limits selected context. Saved knowledge never joins a cloud prompt unless
+you select the one-time knowledge-sharing checkbox. Retrieval settings
+are in `config/settings.yaml` or `user_settings.yaml`.
+
+### Security and performance boundaries
+
+New chat is kept in RAM rather than automatically saved. Diagnostic file
+logging and external plugins are disabled by default. Common credential
+paths are blocked for AI-planned actions, and personal runtime files are
+ignored by Git. Existing database/facts, `.env` and knowledge files are
+not encrypted or automatically removed. The source folder may be synced
+by OneDrive or other OS services. Don't put secrets into knowledge files
+or paste credentials into cloud chat. FRIDAY is not an OS-level firewall:
+approved web/API tools, existing price alerts and update checks may still
+use the network. Installed external plugins run code with your account's
+permissions if you explicitly enable them.
+
+Local wake-word silence filtering, reusable offline speech, bounded
+context, provider cooldowns, and a configurable overall provider-call
+budget reduce work and long waits; exact speed and voice quality depend on
+hardware and network. Windows microphone, voice, UI and installer testing
+are still required. The published v0.6.1 installer below is unchanged.
 
 ## Development
 

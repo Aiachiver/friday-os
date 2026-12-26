@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 from typing import Any
 
+import httpx
 import openai
 
 from app.brain.providers.base import (
@@ -13,6 +14,9 @@ from app.brain.providers.base import (
     ToolCall,
     ToolSpec,
 )
+
+
+from app.core.privacy import allows_cloud, contains_likely_secret, is_loopback_url
 
 
 class OpenAICompatibleProvider(LLMProvider):
@@ -28,12 +32,14 @@ class OpenAICompatibleProvider(LLMProvider):
         self.name = name
         self.model = model
         self.supports_tools = supports_tools
+        self.is_local = name == "ollama" and is_loopback_url(base_url)
 
         self.client = openai.AsyncOpenAI(
             api_key=api_key or "not-required",
             base_url=base_url,
             timeout=timeout,
             max_retries=0,
+            **({"http_client": httpx.AsyncClient(trust_env=False)} if self.is_local else {}),
         )
 
     async def complete(
@@ -42,6 +48,17 @@ class OpenAICompatibleProvider(LLMProvider):
         tools: list[ToolSpec] | None = None,
         temperature: float = 0.6,
     ) -> LLMResponse:
+        has_images = any(message.image_urls for message in messages)
+        if not self.is_local:
+            if not allows_cloud(has_images=has_images):
+                raise LLMProviderError("Cloud request blocked: explicit permission required.")
+            if any(contains_likely_secret(message.content) for message in messages):
+                raise LLMProviderError("Cloud request blocked: possible credential in text.")
+            # A photo grant covers exactly one explicit photo and its question.
+            if has_images:
+                images = [url for message in messages for url in message.image_urls]
+                if len(images) != 1 or len(messages) != 1 or tools or not images[0].startswith("data:image/"):
+                    raise LLMProviderError("Cloud request blocked: unexpected photo payload.")
         payload: dict[str, Any] = {
             "model": self.model,
             "messages": [self._to_openai_message(message) for message in messages],
@@ -65,11 +82,11 @@ class OpenAICompatibleProvider(LLMProvider):
             elif isinstance(exc, openai.APIConnectionError):
                 cooldown = 10.0
             raise LLMProviderError(
-                f"[{self.name}] API error: {exc}", retry_after=cooldown
+                f"[{self.name}] API error ({status or type(exc).__name__})", retry_after=cooldown
             ) from exc
         except Exception as exc:
             raise LLMProviderError(
-                f"[{self.name}] request failed: {exc}"
+                f"[{self.name}] request failed ({type(exc).__name__})"
             ) from exc
 
         if not response.choices:
