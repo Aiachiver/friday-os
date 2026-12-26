@@ -36,10 +36,11 @@ from app.automation.desktop import startup_manager
 from app.core.config import get_settings
 from app.core.update_checker import check_for_update, download_installer
 from app.utils.logger import get_logger
+from app.voice.tts.piper_engine import neural_voice_available
 
 log = get_logger(__name__)
 
-_TTS_ENGINES = ["edge_tts", "pyttsx3"]
+_TTS_ENGINES = ["edge_tts", "piper", "pyttsx3"]
 _STT_MODEL_SIZES = ["tiny", "base", "small", "medium", "large-v3"]
 _STT_DEVICES = ["cpu", "cuda"]
 _KNOWN_PROVIDERS = ["gemini", "groq", "openrouter", "together", "openai", "ollama"]
@@ -100,8 +101,19 @@ class _VoiceTab(QWidget):
         self._tts_combo.currentTextChanged.connect(lambda v: self._persist("voice.tts_engine", v))
         layout.addWidget(self._tts_combo)
 
-        voice_note = QLabel("Private replies use an installed female Windows voice when available. "
-                            "The soft neural voice needs online voice permission.")
+        installed = neural_voice_available(settings.user_data_root / "voices")
+        voice_note = QLabel(
+            "Piper: natural offline female speech (installed)."
+            if installed
+            else "Piper: optional natural offline female voice. Run scripts/setup_neural_voice.ps1 in the source checkout."
+        )
+        voice_note.setWordWrap(True)
+        layout.addWidget(voice_note)
+        voice_note = QLabel(
+            "Edge uses online speech only for approved AI replies when explicitly enabled in Privacy. "
+            "Private speech uses Piper if installed, otherwise Windows speech. "
+            "Choose pyttsx3 for Windows speech only."
+        )
         voice_note.setWordWrap(True)
         layout.addWidget(voice_note)
         layout.addSpacing(12)

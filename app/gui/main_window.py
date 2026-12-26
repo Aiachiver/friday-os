@@ -1,20 +1,10 @@
-"""
-Main dashboard window.
-
-A status card that reflects real voice-pipeline state (idle / listening
-/ speaking / voice-disabled), a scrolling activity log fed by real
-events off the bus, a text input that lets you talk to FRIDAY without a
-working microphone, and (Phase 6) a Plugins button opening a dialog to
-enable/disable discovered plugins.
-"""
-
 from __future__ import annotations
 
 from datetime import datetime
 from pathlib import Path
 
 from PySide6.QtCore import Qt, Signal
-from PySide6.QtGui import QColor, QFont, QIcon
+from PySide6.QtGui import QColor, QIcon, QPaintEvent, QPainter
 from PySide6.QtWidgets import (
     QCheckBox,
     QFileDialog,
@@ -23,30 +13,34 @@ from PySide6.QtWidgets import (
     QInputDialog,
     QLabel,
     QLineEdit,
+    QListView,
     QListWidget,
     QListWidgetItem,
     QMainWindow,
     QMessageBox,
     QPushButton,
+    QSizePolicy,
     QVBoxLayout,
     QWidget,
 )
 
 from app._version import __version__
+from app.core.config import get_settings
 from app.core.event_bus import Event, EventBus, EventType
 from app.gui.plugins_dialog import PluginsDialog
 from app.gui.settings_dialog import SettingsDialog
+from app.gui.voice_orb import COLORS, VoiceOrb
+from app.gui.voice_state import VoiceState
 from app.plugins.registry import PluginManager
-from app.utils.logger import get_logger
+from app.voice.tts.piper_engine import neural_voice_available
 
-log = get_logger(__name__)
-
-_STATUS_COLORS = {
-    "idle": "#5A6472",
-    "listening": "#00D4FF",
-    "speaking": "#00E08A",
-    "disabled": "#E0A400",
-    "error": "#E04A4A",
+_STATUS_LABELS = {
+    "idle": ("Ready to listen", 'Say "Friday" or click the microphone.'),
+    "listening": ("Listening", "Speak now. I will listen until you pause."),
+    "transcribing": ("Understanding", "Converting your speech to text locally."),
+    "thinking": ("Processing", "Working on your request."),
+    "speaking": ("Speaking", "Reading the response aloud."),
+    "disabled": ("Text mode", "Microphone disabled. You can still type below."),
 }
 
 
@@ -54,48 +48,68 @@ class StatusCard(QFrame):
     def __init__(self) -> None:
         super().__init__()
         self.setObjectName("StatusCard")
-        self.setFixedHeight(96)
+        self._orb = VoiceOrb(animated=bool(get_settings().get("gui.animations_enabled", True)))
+        self._orb.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
+        self._title = QLabel("Ready to listen")
+        self._title.setObjectName("StateTitle")
+        self._subtitle = QLabel("")
+        self._subtitle.setObjectName("Muted")
+        for label in (self._title, self._subtitle):
+            label.setAlignment(Qt.AlignmentFlag.AlignCenter)
+            label.setWordWrap(True)
+            label.setTextFormat(Qt.TextFormat.PlainText)
+        self._layout = QVBoxLayout(self)
+        self._layout.setContentsMargins(18, 18, 18, 18)
+        self._layout.setSpacing(12)
+        self._layout.addWidget(self._orb, stretch=1)
+        self._layout.addWidget(self._title)
+        self._layout.addWidget(self._subtitle)
+        self.set_status("idle")
 
-        self._dot = QLabel("●")
-        self._dot.setStyleSheet(f"color: {_STATUS_COLORS['idle']}; font-size: 28px;")
+    def set_status(self, status_key: str, subtitle: str | None = None) -> None:
+        title, description = _STATUS_LABELS[status_key]
+        self._orb.set_phase(status_key)
+        self._title.setText(title)
+        self._title.setStyleSheet(f"color: {COLORS[status_key]};")
+        self._subtitle.setText(subtitle or description)
 
-        self._title = QLabel("FRIDAY")
-        title_font = QFont()
-        title_font.setPointSize(18)
-        title_font.setBold(True)
-        self._title.setFont(title_font)
-
-        self._subtitle = QLabel("Initializing...")
-        self._subtitle.setStyleSheet("color: #9AA4B2;")
-
-        text_layout = QVBoxLayout()
-        text_layout.addWidget(self._title)
-        text_layout.addWidget(self._subtitle)
-        text_layout.setSpacing(2)
-
-        layout = QHBoxLayout(self)
-        layout.addWidget(self._dot)
-        layout.addLayout(text_layout)
-        layout.addStretch()
-
-    def set_status(self, status_key: str, subtitle: str) -> None:
-        color = _STATUS_COLORS.get(status_key, _STATUS_COLORS["idle"])
-        self._dot.setStyleSheet(f"color: {color}; font-size: 28px;")
-        self._subtitle.setText(subtitle)
+    def set_level(self, level: float) -> None:
+        self._orb.set_level(level)
 
 
 class ActivityLog(QListWidget):
+    def __init__(self) -> None:
+        super().__init__()
+        self.setWordWrap(True)
+        self.setTextElideMode(Qt.TextElideMode.ElideNone)
+        self.setResizeMode(QListView.ResizeMode.Adjust)
+        self.setSpacing(5)
+        self.setUniformItemSizes(False)
+        self.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.setAccessibleName("Conversation")
+
+    def paintEvent(self, event: QPaintEvent) -> None:
+        super().paintEvent(event)
+        if not self.count():
+            painter = QPainter(self.viewport())
+            painter.setPen(QColor("#9eacc3"))
+            painter.drawText(self.viewport().rect(), Qt.AlignmentFlag.AlignCenter, "Start with voice or type a message")
+            painter.end()
+
     def add_entry(self, text: str, kind: str = "info") -> None:
-        timestamp = datetime.now().strftime("%H:%M:%S")
-        item = QListWidgetItem(f"[{timestamp}]  {text}")
-        if kind == "user":
-            item.setForeground(QColor("#00D4FF"))
-        elif kind == "friday":
-            item.setForeground(QColor("#00E08A"))
-        elif kind == "error":
-            item.setForeground(QColor("#E04A4A"))
+        timestamp = datetime.now().strftime("%H:%M")
+        if kind in {"user", "friday"}:
+            who, separator, message = text.partition(": ")
+            display = f"{who}  ·  {timestamp}\n{message}" if separator else text
         else:
-            item.setForeground(QColor("#9AA4B2"))
+            display = f"{timestamp}  ·  {text}"
+        item = QListWidgetItem(display)
+        item.setForeground(QColor({
+            "user": "#d8f4ff", "friday": "#e6e5ff", "error": "#ffc5be",
+        }.get(kind, "#aebdd2")))
+        item.setBackground(QColor({
+            "user": "#173346", "friday": "#20263e", "error": "#3f252e",
+        }.get(kind, "#192334")))
         self.addItem(item)
         if self.count() > 200:
             self.takeItem(0)
@@ -110,100 +124,165 @@ class MainWindow(QMainWindow):
     cloud_command_submitted = Signal(str, bool)
     photo_submitted = Signal(str, bool, str)
     chat_cleared = Signal()
+    listen_requested = Signal()
+    finish_listening_requested = Signal()
+    voice_preview_requested = Signal()
 
     def __init__(self, bus: EventBus, voice_enabled: bool, plugin_manager: PluginManager) -> None:
         super().__init__()
         self._bus = bus
         self._plugin_manager = plugin_manager
-        self._voice_enabled = voice_enabled
+        self._voice_state = VoiceState(voice_enabled)
         self._busy = False
         self._cloud_notice_accepted = False
         self.setWindowTitle(f"FRIDAY OS v{__version__}")
         icon_path = Path(__file__).resolve().parent / "assets" / "icons" / "app_icon.png"
         if icon_path.exists():
             self.setWindowIcon(QIcon(str(icon_path)))
-        self.resize(800, 600)
-        self._build_ui(voice_enabled)
+        self.setMinimumSize(760, 530)
+        self.resize(1060, 720)
+        self._build_ui()
         self._wire_events()
 
-    def _build_ui(self, voice_enabled: bool) -> None:
+    def _build_ui(self) -> None:
         central = QWidget()
+        central.setObjectName("Dashboard")
         layout = QVBoxLayout(central)
-        layout.setContentsMargins(20, 20, 20, 20)
-        layout.setSpacing(16)
+        layout.setContentsMargins(24, 20, 24, 20)
+        layout.setSpacing(18)
 
+        header = QHBoxLayout()
+        title = QLabel("FRIDAY")
+        title.setObjectName("Brand")
+        version = QLabel(f"OS  /  {__version__}")
+        version.setObjectName("Muted")
+        header.addWidget(title)
+        header.addWidget(version, alignment=Qt.AlignmentFlag.AlignBottom)
+        header.addStretch()
+        privacy = QLabel("●  Private by default")
+        privacy.setObjectName("PrivacyBadge")
+        header.addWidget(privacy)
+        settings = QPushButton("Settings")
+        settings.clicked.connect(self._open_settings_dialog)
+        header.addWidget(settings)
+        plugins = QPushButton("Plugins")
+        plugins.clicked.connect(self._open_plugins_dialog)
+        header.addWidget(plugins)
+        layout.addLayout(header)
+
+        body = QHBoxLayout()
+        body.setSpacing(18)
         self.status_card = StatusCard()
+        self.status_card.setMinimumWidth(210)
+        self.status_card.setMaximumWidth(290)
 
-        top_row = QHBoxLayout()
-        top_row.addWidget(self.status_card, stretch=1)
-        settings_button = QPushButton("Settings")
-        settings_button.clicked.connect(self._open_settings_dialog)
-        top_row.addWidget(settings_button, alignment=Qt.AlignmentFlag.AlignTop)
-        plugins_button = QPushButton("Plugins")
-        plugins_button.clicked.connect(self._open_plugins_dialog)
-        top_row.addWidget(plugins_button, alignment=Qt.AlignmentFlag.AlignTop)
-        layout.addLayout(top_row)
+        self._mic_button = QPushButton("Start listening")
+        self._mic_button.setObjectName("Primary")
+        self._mic_button.setMinimumHeight(42)
+        self._mic_button.clicked.connect(self._on_mic)
+        self.status_card._layout.addWidget(self._mic_button)
+        self._preview_button = QPushButton("Test voice")
+        self._preview_button.clicked.connect(lambda checked=False: self.voice_preview_requested.emit())
+        self.status_card._layout.addWidget(self._preview_button)
+        settings = get_settings()
+        neural = (
+            settings.get("voice.tts_engine", "edge_tts") != "pyttsx3"
+            and neural_voice_available(settings.user_data_root / "voices")
+        )
+        voice_label = QLabel("Local neural voice" if neural else "Windows local voice")
+        voice_label.setObjectName("Muted")
+        voice_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.status_card._layout.addWidget(voice_label)
+        mic_note = QLabel("Private speech stays local. Cloud AI is optional.")
+        mic_note.setObjectName("Muted")
+        mic_note.setWordWrap(True)
+        mic_note.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.status_card._layout.addWidget(mic_note)
+        body.addWidget(self.status_card, stretch=1)
 
-        if voice_enabled:
-            self.status_card.set_status("idle", 'Listening for wake word: "Friday"')
-        else:
-            self.status_card.set_status(
-                "disabled",
-                "Voice input disabled — wake word not configured. Text mode only.",
-            )
+        chat = QFrame()
+        chat.setObjectName("ChatPanel")
+        chat_layout = QVBoxLayout(chat)
+        chat_layout.setContentsMargins(16, 16, 16, 16)
+        chat_layout.setSpacing(12)
 
-        privacy_label = QLabel("Private by default · local voice · chat stays in this session")
-        privacy_label.setStyleSheet("color: #68DCC4; font-size: 12px;")
-        privacy_label.setWordWrap(True)
-        layout.addWidget(privacy_label)
-
+        chat_header = QHBoxLayout()
         log_label = QLabel("Conversation")
-        log_label.setStyleSheet("color: #9AA4B2; font-weight: bold;")
-        layout.addWidget(log_label)
-
+        log_label.setObjectName("SectionTitle")
+        chat_header.addWidget(log_label)
+        chat_header.addStretch()
+        self._clear_button = QPushButton("Clear chat")
+        self._clear_button.clicked.connect(self._on_clear_chat)
+        chat_header.addWidget(self._clear_button)
+        chat_layout.addLayout(chat_header)
         self.activity_log = ActivityLog()
-        layout.addWidget(self.activity_log, stretch=1)
+        chat_layout.addWidget(self.activity_log, stretch=1)
 
-        input_row = QHBoxLayout()
         self.text_input = QLineEdit()
         self.text_input.setPlaceholderText("Talk to FRIDAY privately…")
+        self.text_input.setMinimumHeight(46)
         self.text_input.returnPressed.connect(self._on_submit)
-        self._send_button = QPushButton("Private")
-        self._send_button.clicked.connect(self._on_submit)
-        self._cloud_button = QPushButton("Ask AI")
-        self._cloud_button.clicked.connect(self._on_cloud_submit)
-        input_row.addWidget(self.text_input, stretch=1)
-        input_row.addWidget(self._send_button)
-        input_row.addWidget(self._cloud_button)
-        layout.addLayout(input_row)
+        chat_layout.addWidget(self.text_input)
 
-        action_row = QHBoxLayout()
-        self._photo_button = QPushButton("Photo")
+        input_row = QHBoxLayout()
+        self._photo_button = QPushButton("Attach photo")
         self._photo_button.clicked.connect(self._on_photo)
-        action_row.addWidget(self._photo_button)
-        clear_button = QPushButton("Clear chat")
-        clear_button.clicked.connect(self._on_clear_chat)
-        action_row.addWidget(clear_button)
+        input_row.addWidget(self._photo_button)
+        input_row.addStretch()
+        self._cloud_button = QPushButton("Ask AI")
+        self._cloud_button.setToolTip("Send this request to a cloud AI provider after permission.")
+        self._cloud_button.clicked.connect(self._on_cloud_submit)
+        input_row.addWidget(self._cloud_button)
+        self._send_button = QPushButton("Send privately")
+        self._send_button.setObjectName("Primary")
+        self._send_button.clicked.connect(self._on_submit)
+        input_row.addWidget(self._send_button)
+        chat_layout.addLayout(input_row)
+
         self._share_knowledge = QCheckBox("Share relevant knowledge with next Ask AI")
         self._share_knowledge.setToolTip("Off by default. This may send selected saved facts or knowledge passages.")
-        action_row.addWidget(self._share_knowledge)
-        action_row.addStretch()
-        layout.addLayout(action_row)
+        chat_layout.addWidget(self._share_knowledge)
+        body.addWidget(chat, stretch=2)
+        layout.addLayout(body, stretch=1)
 
+        footer = QLabel("Session-only chat  ·  Photos stay local unless you approve cloud vision.")
+        footer.setObjectName("Muted")
+        footer.setWordWrap(True)
+        layout.addWidget(footer)
         self.setCentralWidget(central)
         self.setStyleSheet(_DARK_STYLESHEET)
+        self._refresh_state()
 
     def _wire_events(self) -> None:
         self._bus.subscribe(EventType.RESPONSE_READY, self._on_response_ready)
-        self._bus.subscribe(EventType.THINKING_STARTED, self._on_thinking_started)
-        self._bus.subscribe(EventType.THINKING_FINISHED, self._on_thinking_finished)
-        self._bus.subscribe(EventType.WAKE_WORD_DETECTED, self._on_wake_word)
-        self._bus.subscribe(EventType.LISTENING_STARTED, self._on_listening_started)
-        self._bus.subscribe(EventType.LISTENING_STOPPED, self._on_listening_stopped)
         self._bus.subscribe(EventType.TRANSCRIPT_READY, self._on_transcript_ready)
         self._bus.subscribe(EventType.TRANSCRIPT_FAILED, self._on_transcript_failed)
+        self._bus.subscribe(EventType.TRANSCRIPT_EMPTY, self._on_transcript_empty)
         self._bus.subscribe(EventType.SPEAKING_STARTED, self._on_speaking_started)
-        self._bus.subscribe(EventType.SPEAKING_FINISHED, self._on_speaking_finished)
+        self._bus.subscribe(EventType.AUDIO_LEVEL, self._on_audio_level)
+        for event_type in (
+            EventType.THINKING_STARTED, EventType.THINKING_FINISHED,
+            EventType.LISTENING_STARTED, EventType.LISTENING_STOPPED,
+            EventType.SPEAKING_FINISHED, EventType.VOICE_ENGINE_ERROR,
+        ):
+            self._bus.subscribe(event_type, self._on_state_event)
+
+    def _on_mic(self) -> None:
+        if self._voice_state.phase == "listening":
+            self.finish_listening_requested.emit()
+        elif self._voice_state.phase == "idle":
+            self.listen_requested.emit()
+
+    def _refresh_state(self) -> None:
+        phase = self._voice_state.phase
+        self.status_card.set_status(phase)
+        self._busy = phase not in {"idle", "disabled"}
+        for button in (self._send_button, self._cloud_button, self._photo_button,
+                       self._clear_button, self._preview_button):
+            button.setEnabled(not self._busy)
+        self._mic_button.setEnabled(phase in {"idle", "listening"})
+        self._mic_button.setText("Finish listening" if phase == "listening" else "Start listening")
+        self._share_knowledge.setEnabled(not self._busy)
 
     def _open_plugins_dialog(self) -> None:
         dialog = PluginsDialog(self._plugin_manager, parent=self)
@@ -297,85 +376,82 @@ class MainWindow(QMainWindow):
     async def _on_response_ready(self, event: Event) -> None:
         self.activity_log.add_entry(f"FRIDAY: {event.payload.get('text', '')}", kind="friday")
 
-    async def _on_thinking_started(self, event: Event) -> None:
-        self._busy = True
-        for button in (self._send_button, self._cloud_button, self._photo_button):
-            button.setEnabled(False)
-        self.status_card.set_status("listening", "Thinking…")
+    async def _on_state_event(self, event: Event) -> None:
+        self._voice_state.apply(event.type.name)
+        self._refresh_state()
 
-    async def _on_thinking_finished(self, event: Event) -> None:
-        self._busy = False
-        for button in (self._send_button, self._cloud_button, self._photo_button):
-            button.setEnabled(True)
-        self._set_idle()
-
-    def _set_idle(self) -> None:
-        if self._voice_enabled:
-            self.status_card.set_status("idle", 'Listening for wake word: "Friday"')
-        else:
-            self.status_card.set_status("disabled", "Text mode · ready")
-
-
-    # --- event bus handlers (called on the asyncio/Qt loop thread) --------
-
-    async def _on_wake_word(self, event: Event) -> None:
-        self.status_card.set_status("listening", "Wake word detected — listening...")
-        self.activity_log.add_entry("Wake word detected.", kind="info")
-
-    async def _on_listening_started(self, event: Event) -> None:
-        self.status_card.set_status("listening", "Listening for your command...")
-
-    async def _on_listening_stopped(self, event: Event) -> None:
-        self.status_card.set_status("idle", "Processing...")
+    async def _on_audio_level(self, event: Event) -> None:
+        if self._voice_state.phase == "listening":
+            self.status_card.set_level(float(event.payload.get("level", 0)))
 
     async def _on_transcript_ready(self, event: Event) -> None:
         text = event.payload.get("text", "")
         self.activity_log.add_entry(f"You (voice): {text}", kind="user")
+        await self._on_state_event(event)
 
     async def _on_transcript_failed(self, event: Event) -> None:
         self.activity_log.add_entry("Could not understand audio", kind="error")
+        await self._on_state_event(event)
+
+    async def _on_transcript_empty(self, event: Event) -> None:
+        await self._on_state_event(event)
 
     async def _on_speaking_started(self, event: Event) -> None:
+        await self._on_state_event(event)
         text = event.payload.get("text", "")
-        self.status_card.set_status("speaking", "Speaking...")
-        self.activity_log.add_entry(f"FRIDAY: {text}", kind="friday")
-
-    async def _on_speaking_finished(self, event: Event) -> None:
-        self._set_idle()
+        if text:
+            self.activity_log.add_entry(f"FRIDAY: {text}", kind="friday")
 
 
 _DARK_STYLESHEET = """
-QMainWindow, QWidget {
-    background-color: #12161C;
-    color: #E6E9EF;
+QMainWindow, QDialog, #Dashboard {
+    background-color: #0d1421;
+    color: #ecf3ff;
+    font-family: "Segoe UI";
     font-size: 13px;
 }
-#StatusCard {
-    background-color: #1A1F27;
-    border-radius: 12px;
-    padding: 8px;
+QWidget { color: #ecf3ff; font-family: "Segoe UI"; font-size: 13px; }
+QLabel { background: transparent; }
+#Brand { font-size: 32px; font-weight: 700; }
+#StateTitle { font-size: 23px; font-weight: 600; }
+#SectionTitle { font-size: 18px; font-weight: 600; }
+#Muted { color: #9eacc3; font-size: 12px; }
+#PrivacyBadge {
+    background: #152e32; color: #a2f0d8;
+    border: 1px solid #27534d; border-radius: 14px; padding: 6px 12px;
+}
+#StatusCard, #ChatPanel {
+    background: #141e2e;
+    border: 1px solid #27364c;
+    border-radius: 16px;
 }
 QListWidget {
-    background-color: #171B22;
-    border-radius: 8px;
-    border: 1px solid #262C36;
-    padding: 6px;
+    background: #101827; border: 1px solid #27364c;
+    border-radius: 12px; padding: 8px; outline: none;
 }
-QLineEdit {
-    background-color: #1A1F27;
-    border: 1px solid #262C36;
-    border-radius: 8px;
-    padding: 8px;
-    color: #E6E9EF;
+QListWidget::item {
+    padding: 12px; border: 1px solid transparent; border-radius: 8px;
 }
+QListWidget::item:selected { border: 1px solid #6198b7; color: #ffffff; }
+QLineEdit, QComboBox {
+    background: #0f1928; border: 1px solid #34465e;
+    border-radius: 10px; padding: 10px 12px; color: #edf4ff;
+    selection-background-color: #365d80;
+}
+QLineEdit:focus { border: 1px solid #6bd9d7; }
 QPushButton {
-    background-color: #00D4FF;
-    color: #06121A;
-    border-radius: 8px;
-    padding: 8px 18px;
-    font-weight: bold;
+    background: #202e42; color: #dbe7f9; border: 1px solid #35465d;
+    border-radius: 9px; padding: 9px 13px; font-weight: 600;
 }
-QPushButton:hover {
-    background-color: #33DDFF;
+QPushButton:hover { background: #30435d; }
+QPushButton:pressed { background: #142233; }
+QPushButton#Primary { background: #79e0d4; color: #0e292d; border-color: #79e0d4; }
+QPushButton#Primary:hover { background: #a0f2e4; }
+QPushButton:disabled, QPushButton#Primary:disabled {
+    background: #1b2534; border-color: #29364a; color: #748398;
 }
+QScrollBar:vertical { background: transparent; width: 9px; margin: 3px; }
+QScrollBar::handle:vertical { background: #41536d; border-radius: 4px; min-height: 30px; }
+QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical { height: 0; }
+QScrollBar::add-page:vertical, QScrollBar::sub-page:vertical { background: transparent; }
 """

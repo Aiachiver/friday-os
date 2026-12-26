@@ -22,7 +22,7 @@ voice:
   stt_device: "cpu"              # cpu | cuda
   stt_compute_type: "int8"       # int8 (cpu) | float16 (cuda) | float32
   stt_language: null             # auto-detect for English/Hindi/Hinglish
-  tts_engine: "edge_tts"         # edge_tts | pyttsx3 (piper | elevenlabs later)
+  tts_engine: "edge_tts"         # edge_tts (consent + local fallback) | piper | pyttsx3
   edge_voice: "en-IN-NeerjaNeural"
   offline_voice_id: null        # auto-select an installed female voice
   offline_voice_rate: 170

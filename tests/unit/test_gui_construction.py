@@ -19,7 +19,7 @@ from app.automation.browser.browser_controller import BrowserController
 from app.brain.memory.memory_manager import MemoryManager
 from app.brain.router import NoProvidersConfiguredRouter
 from app.brain.tools import ToolRegistry
-from app.core.event_bus import EventBus
+from app.core.event_bus import Event, EventBus, EventType
 from app.plugins.registry import PluginManager
 
 
@@ -101,6 +101,40 @@ class TestMainWindow:
 
         assert window.activity_log.count() == 1
         assert "hello" in window.activity_log.item(0).text()
+
+
+    @pytest.mark.asyncio
+    async def test_voice_state_and_microphone_buttons(self, qapp, temp_db, plugin_manager):
+        from app.gui.main_window import MainWindow
+
+        bus = EventBus()
+        window = MainWindow(bus=bus, voice_enabled=True, plugin_manager=plugin_manager)
+        requests = []
+        window.listen_requested.connect(lambda: requests.append("start"))
+        window.finish_listening_requested.connect(lambda: requests.append("finish"))
+        window._mic_button.click()
+        assert requests == ["start"]
+
+        await bus.publish(Event(EventType.LISTENING_STARTED))
+        assert window.status_card._title.text() == "Listening"
+        window._mic_button.click()
+        assert requests == ["start", "finish"]
+        await bus.publish(Event(EventType.AUDIO_LEVEL, {"level": 0.5}))
+        await bus.publish(Event(EventType.LISTENING_STOPPED))
+        assert window.status_card._title.text() == "Understanding"
+        await bus.publish(Event(EventType.TRANSCRIPT_EMPTY))
+        assert window.status_card._title.text() == "Ready to listen"
+        assert window._send_button.isEnabled()
+        await bus.publish(Event(EventType.THINKING_STARTED))
+        assert window.status_card._title.text() == "Processing"
+        assert not window._mic_button.isEnabled()
+        await bus.publish(Event(EventType.SPEAKING_STARTED, {"text": "Hello"}))
+        assert window.status_card._title.text() == "Speaking"
+        await bus.publish(Event(EventType.SPEAKING_FINISHED))
+        assert window.status_card._title.text() == "Processing"
+        await bus.publish(Event(EventType.THINKING_FINISHED))
+        assert window.status_card._title.text() == "Ready to listen"
+        window.close()
 
 
 class TestTray:

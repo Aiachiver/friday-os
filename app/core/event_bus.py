@@ -31,6 +31,9 @@ class EventType(Enum):
     LISTENING_STOPPED = auto()
     TRANSCRIPT_READY = auto()
     TRANSCRIPT_FAILED = auto()
+    TRANSCRIPT_EMPTY = auto()
+    AUDIO_LEVEL = auto()
+    VOICE_PREVIEW_REQUESTED = auto()
     RESPONSE_READY = auto()
     SPEAKING_STARTED = auto()
     SPEAKING_FINISHED = auto()
@@ -91,7 +94,8 @@ class EventBus:
             log.debug("No subscribers for {}", event.type.name)
             return
 
-        log.debug("Publishing {} to {} handler(s)", event, len(handlers))
+        if event.type != EventType.AUDIO_LEVEL:
+            log.debug("Publishing {} to {} handler(s)", event, len(handlers))
 
         # Track (handler, awaitable) pairs together as they're discovered,
         # rather than building the awaitables list first and separately

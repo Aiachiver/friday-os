@@ -22,6 +22,8 @@ class ConversationManagerProtocol(Protocol):
     def stop(self) -> None: ...
     def pause_listening(self) -> None: ...
     def resume_listening(self) -> None: ...
+    def request_listen(self) -> None: ...
+    def request_finish(self) -> None: ...
 
 
 class _State(Enum):
@@ -42,6 +44,12 @@ class NullConversationManager:
         pass
 
     def resume_listening(self) -> None:
+        pass
+
+    def request_listen(self) -> None:
+        pass
+
+    def request_finish(self) -> None:
         pass
 
 
@@ -72,6 +80,11 @@ class ConversationManager:
         self._thread: threading.Thread | None = None
         self._stop_flag = threading.Event()
         self._paused = threading.Event()
+        self._processing = threading.Event()
+        self._manual_listen = threading.Event()
+        self._manual_finish = threading.Event()
+        self._bus.subscribe(EventType.THINKING_STARTED, lambda event: self._processing.set())
+        self._bus.subscribe(EventType.THINKING_FINISHED, lambda event: self._processing.clear())
 
     # ------------------------------------------------------------------
     # Public lifecycle
@@ -114,6 +127,13 @@ class ConversationManager:
         self._paused.clear()
 
     
+    def request_listen(self) -> None:
+        if self._thread and self._thread.is_alive() and not self._paused.is_set() and not self._processing.is_set():
+            self._manual_listen.set()
+
+    def request_finish(self) -> None:
+        self._manual_finish.set()
+
     # Audio loop
 
     def _run(self) -> None:
@@ -144,21 +164,34 @@ class ConversationManager:
                     if self._stop_flag.is_set():
                         break
 
-                    if self._paused.is_set():
+                    if self._paused.is_set() or self._processing.is_set():
+                        self._manual_listen.clear()
+                        self._manual_finish.clear()
+                        if state is _State.RECORDING_UTTERANCE:
+                            state = _State.LISTENING_FOR_WAKE_WORD
+                            utterance_buffer.clear()
+                            self._publish(EventType.LISTENING_STOPPED)
+                            self._publish(EventType.TRANSCRIPT_EMPTY)
                         continue
 
                     if state is _State.LISTENING_FOR_WAKE_WORD:
-                        if not self._wake_word.process(frame):
+                        manual = self._manual_listen.is_set()
+                        if not manual and not self._wake_word.process(frame):
+                            if not self._manual_listen.is_set():
+                                continue
+                            manual = True
+                        if self._paused.is_set() or self._processing.is_set():
                             continue
-
-                        log.info("Wake word detected.")
+                        self._manual_listen.clear()
+                        self._manual_finish.clear()
 
                         state = _State.RECORDING_UTTERANCE
                         utterance_buffer.clear()
                         silence_elapsed_s = 0.0
                         utterance_elapsed_s = 0.0
 
-                        self._publish(EventType.WAKE_WORD_DETECTED)
+                        if not manual:
+                            self._publish(EventType.WAKE_WORD_DETECTED)
                         self._publish(EventType.LISTENING_STARTED)
                         continue
 
@@ -166,17 +199,23 @@ class ConversationManager:
                     utterance_buffer.append(frame)
                     utterance_elapsed_s += frame_duration_s
 
-                    if rms_energy(frame) < self._silence_threshold:
+                    energy = rms_energy(frame)
+                    # Only a transient, normalized level is shared with the UI.
+                    # No PCM data or spoken content is sent by this event.
+                    self._publish(EventType.AUDIO_LEVEL, {"level": min(1.0, energy * 8)})
+                    if energy < self._silence_threshold:
                         silence_elapsed_s += frame_duration_s
                     else:
                         silence_elapsed_s = 0.0
 
                     finished = (
-                        silence_elapsed_s >= self._silence_duration_s
+                        self._manual_finish.is_set()
+                        or silence_elapsed_s >= self._silence_duration_s
                         or utterance_elapsed_s >= self._max_utterance_s
                     )
 
                     if finished:
+                        self._manual_finish.clear()
                         self._finish_utterance(
                             utterance_buffer,
                             sample_rate,
@@ -190,6 +229,7 @@ class ConversationManager:
 
         except Exception:
             log.exception("Audio loop crashed.")
+            self._publish(EventType.VOICE_ENGINE_ERROR)
 
         finally:
             log.info("Audio loop exited.")
@@ -205,6 +245,7 @@ class ConversationManager:
         self._publish(EventType.LISTENING_STOPPED)
 
         if not buffer:
+            self._publish(EventType.TRANSCRIPT_EMPTY)
             return
 
         pcm = np.concatenate(buffer)
@@ -215,6 +256,7 @@ class ConversationManager:
                 "Utterance too short ({} samples); skipping.",
                 pcm.size,
             )
+            self._publish(EventType.TRANSCRIPT_EMPTY)
             return
 
         try:
@@ -231,6 +273,7 @@ class ConversationManager:
 
         if not text:
             log.debug("Empty transcript; nothing to publish.")
+            self._publish(EventType.TRANSCRIPT_EMPTY)
             return
 
         self._publish(
@@ -248,7 +291,7 @@ class ConversationManager:
     def _publish(
         self,
         event_type: EventType,
-        payload: dict | None = None,
+        payload: dict[str, object] | None = None,
     ) -> None:
         self._bus.publish_sync(
             Event(

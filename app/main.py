@@ -153,6 +153,11 @@ def main() -> int:
     window.cloud_command_submitted.connect(_on_cloud_command)
     window.photo_submitted.connect(_on_photo_submitted)
     window.chat_cleared.connect(_on_chat_cleared)
+    window.listen_requested.connect(conversation_manager.request_listen)
+    window.finish_listening_requested.connect(conversation_manager.request_finish)
+    window.voice_preview_requested.connect(
+        lambda: asyncio.ensure_future(event_bus.publish(Event(EventType.VOICE_PREVIEW_REQUESTED)))
+    )
 
     tray = build_tray(app, window)  # noqa: F841 — kept alive by reference; Qt would GC it otherwise
 

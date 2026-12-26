@@ -198,3 +198,33 @@ directly — it talks to interfaces, with adapters underneath. This is what
 lets us swap Gemini for Ollama, or add a new TTS engine, by touching one
 file instead of the whole app.
 
+
+### Voice dashboard and optional neural female speech
+
+The dashboard separates standby, listening (live microphone level), transcription,
+processing, and speaking. Click **Start listening** instead of saying the wake word,
+or **Finish listening** to complete a command early. **Test voice** plays a short
+local sample. Animation can be disabled with `gui.animations_enabled: false`.
+
+Private speech uses an installed local female voice. For more natural-sounding
+offline English speech, stop FRIDAY and run this optional setup from the project
+folder in PowerShell:
+
+```powershell
+.\scripts\setup_neural_voice.ps1
+```
+
+This explicitly installs Piper 1.9.0 and downloads the Jenny voice (about 100 MB
+combined, excluding additional dependencies). Add `-Hindi` to also download the
+Priyamvada model (about 64 MB more); Hindi selection uses Devanagari text, not
+automatic transliteration. Restart FRIDAY and try **Test voice**. If the current
+engine is `pyttsx3`, change it to `piper` or `edge_tts` in Settings and restart.
+The latter still requires the existing independent cloud voice permission before
+using online speech; private speech always stays local. If Piper is absent or
+fails, Windows speech remains available. The setup is for the source checkout,
+not the older frozen installer. Models are ignored by Git; runtime never downloads
+them automatically or sends speech text to Piper servers. Piper synthesis plays
+PCM directly from memory. Piper and the voice models are separately installed;
+review [Piper licensing](https://github.com/OHF-Voice/piper1-gpl) and the individual
+[voice model cards](https://huggingface.co/rhasspy/piper-voices/tree/main) before
+redistributing them.

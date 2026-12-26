@@ -117,6 +117,7 @@ class Orchestrator:
     def _subscribe_events(self) -> None:
         self._bus.subscribe(EventType.PHOTO_SUBMITTED, self._handle_photo)
         self._bus.subscribe(EventType.CHAT_CLEARED, self._clear_chat)
+        self._bus.subscribe(EventType.VOICE_PREVIEW_REQUESTED, self._handle_voice_preview)
         self._bus.subscribe(
             EventType.WAKE_WORD_DETECTED,
             self._handle_wake_word,
@@ -145,6 +146,10 @@ class Orchestrator:
             EventType.REMINDER_DUE,
             self._handle_reminder_due,
         )
+
+    async def _handle_voice_preview(self, event: Event) -> None:
+        async with self._command_lock:
+            await self._speak("Hi! I'm Friday. I'm right here whenever you need me.", Emotion.HAPPY)
 
     async def _handle_wake_word(self, event: Event) -> None:
         # A spoken greeting can swallow the user's first words while the mic
