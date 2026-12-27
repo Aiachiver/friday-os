@@ -21,6 +21,8 @@ class ToolCall:
     id: str
     name: str
     arguments: dict[str, Any]
+    provider_name: str = ""
+    extra_content: dict[str, Any] = field(default_factory=dict)
 
 
 @dataclass(slots=True)
@@ -49,7 +51,9 @@ class ToolSpec:
 
 
 class LLMProviderError(Exception):
-    pass
+    def __init__(self, message: str, *, retry_after: float = 0.0) -> None:
+        super().__init__(message)
+        self.retry_after = retry_after
 
 
 class LLMProvider:

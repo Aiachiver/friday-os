@@ -36,8 +36,8 @@ def test_edge_tts_config_builds_fallback_wrapper_around_edge_and_pyttsx3(monkeyp
     engine = build_tts_engine()
 
     assert isinstance(engine, FallbackTTSEngine)
-    assert isinstance(engine._primary, EdgeTTSEngine)
-    assert isinstance(engine._fallback, Pyttsx3Engine)
+    assert isinstance(engine.primary, EdgeTTSEngine)
+    assert isinstance(engine.fallback, Pyttsx3Engine)
 
 
 def test_pyttsx3_config_builds_bare_offline_engine_no_wrapper(monkeypatch):
@@ -59,7 +59,7 @@ def test_edge_voice_config_is_threaded_through_to_the_engine(monkeypatch):
     _set_tts_config(monkeypatch, "edge_tts", edge_voice="en-GB-SoniaNeural")
     engine = build_tts_engine()
 
-    assert engine._primary._voice == "en-GB-SoniaNeural"
+    assert engine.primary.voice == "en-GB-SoniaNeural"
 
 
 @pytest.mark.asyncio
@@ -104,3 +104,18 @@ async def test_fallback_engine_uses_primary_when_it_succeeds():
     await engine.speak("hello")
     assert primary.spoken == ["hello"]
     assert fallback.spoken == []
+
+
+
+@pytest.mark.asyncio
+async def test_private_reply_never_calls_edge_tts(monkeypatch):
+    from unittest.mock import AsyncMock
+
+    edge = EdgeTTSEngine()
+    monkeypatch.setattr(edge, "speak", AsyncMock())
+    offline = Pyttsx3Engine()
+    monkeypatch.setattr(offline, "speak", AsyncMock())
+    wrapper = FallbackTTSEngine(edge, offline)
+    await wrapper.speak("private reply")
+    edge.speak.assert_not_awaited()
+    offline.speak.assert_awaited_once()

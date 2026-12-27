@@ -12,7 +12,7 @@ import base64
 import io
 from pathlib import Path
 
-from PIL import Image
+from PIL import Image, ImageOps
 
 from app.utils.logger import get_logger
 
@@ -46,16 +46,22 @@ def encode_image_to_data_url(path: str | Path) -> str:
     if not image_path.exists():
         raise FileNotFoundError(f"Image not found: {image_path}")
 
+    if image_path.stat().st_size > 25 * 1024 * 1024:
+        raise ValueError("Image is too large (25 MiB limit).")
     suffix = image_path.suffix.lower()
     mime_type = _MIME_TYPES.get(suffix)
     if mime_type is None:
         raise ValueError(f"Unsupported image type '{suffix}'. Supported: {sorted(_MIME_TYPES)}")
 
     img: Image.Image
-    with Image.open(image_path) as img:
+    with Image.open(image_path) as opened:
+        if opened.width * opened.height > 40_000_000:
+            raise ValueError("Image is too large (40 megapixel limit).")
+        img = ImageOps.exif_transpose(opened)
+        img.info.clear()  # strip EXIF, GPS, text and other metadata before export
         if max(img.size) > _MAX_DIMENSION:
             img.thumbnail((_MAX_DIMENSION, _MAX_DIMENSION), Image.Resampling.LANCZOS)
-            log.debug("Downscaled {} to {} before encoding for vision API", image_path, img.size)
+            log.debug("Downscaled image for vision API")
 
         save_format = "PNG" if mime_type == "image/png" else "JPEG"
 
@@ -85,6 +91,8 @@ def encode_pil_image_to_data_url(image: Image.Image) -> str:
     rgb_image = image.convert("RGB") if image.mode not in ("RGB",) else image
     if max(rgb_image.size) > _MAX_DIMENSION:
         rgb_image.thumbnail((_MAX_DIMENSION, _MAX_DIMENSION), Image.Resampling.LANCZOS)
+    rgb_image = rgb_image.copy()
+    rgb_image.info.clear()
     rgb_image.save(buffer, format="PNG")
     encoded = base64.b64encode(buffer.getvalue()).decode("ascii")
     return f"data:image/png;base64,{encoded}"

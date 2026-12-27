@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+from concurrent.futures import ThreadPoolExecutor
 from typing import Any
 
 import pyttsx3
@@ -20,37 +21,51 @@ RATE_DELTA = {
 }
 
 
+def choose_female_voice(voices: list[Any]) -> str | None:
+    """Prefer a female SAPI voice; do not assume every PC has one."""
+    preferred = ("neerja", "heera", "zira", "hazel", "susan", "eva", "female")
+    for voice in voices:
+        label = f"{getattr(voice, 'name', '')} {getattr(voice, 'id', '')}".casefold()
+        if str(getattr(voice, "gender", "")).casefold() == "female" or any(
+            name in label for name in preferred
+        ):
+            return str(voice.id)
+    return None
+
+
 class Pyttsx3Engine(TTSEngine):
     def __init__(
         self,
         voice_id: str | None = None,
-        base_rate: int = 175,
+        base_rate: int = 170,
     ) -> None:
         self.voice_id = voice_id
         self.base_rate = base_rate
+        self._worker = ThreadPoolExecutor(max_workers=1, thread_name_prefix="friday-local-tts")
+        self._engine: Any = None
 
     def _speak_blocking(
         self,
         text: str,
         emotion: Emotion,
     ) -> None:
-        engine = pyttsx3.init()
-
+        # Creating SAPI on one dedicated worker avoids COM thread hopping.
+        if self._engine is None:
+            self._engine = pyttsx3.init()
+            selected = self.voice_id or choose_female_voice(self._engine.getProperty("voices"))
+            if selected:
+                self._engine.setProperty("voice", selected)
+            else:
+                log.info("No female offline voice installed; using the Windows default.")
+        engine = self._engine
         try:
-            if self.voice_id:
-                engine.setProperty("voice", self.voice_id)
-
-            rate = self.base_rate + RATE_DELTA.get(
-                emotion,
-                0,
-            )
-
-            engine.setProperty("rate", rate)
+            engine.setProperty("rate", self.base_rate + RATE_DELTA.get(emotion, 0))
             engine.say(text)
             engine.runAndWait()
-
-        finally:
+        except Exception:
             engine.stop()
+            self._engine = None
+            raise
 
     async def speak(
         self,
@@ -62,15 +77,8 @@ class Pyttsx3Engine(TTSEngine):
         if not text:
             return
 
-        log.debug(
-            "Using offline TTS: {!r}",
-            text[:120],
-        )
-
-        await asyncio.to_thread(
-            self._speak_blocking,
-            text,
-            emotion,
+        await asyncio.get_running_loop().run_in_executor(
+            self._worker, self._speak_blocking, text, emotion
         )
 
     @staticmethod

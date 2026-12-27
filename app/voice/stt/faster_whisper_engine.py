@@ -57,7 +57,8 @@ class FasterWhisperEngine(STTEngine):
             audio,
             language=self.language,
             vad_filter=True,
-            beam_size=3,
+            beam_size=2,
+            condition_on_previous_text=False,
         )
 
         text = " ".join(
@@ -71,12 +72,6 @@ class FasterWhisperEngine(STTEngine):
             confidence=float(info.language_probability),
         )
 
-        log.info(
-            "Transcribed ({} chars, lang={}, conf={:.2f}): {!r}",
-            len(text),
-            result.language,
-            result.confidence,
-            text[:120],
-        )
+        log.debug("Speech recognition completed ({} chars)", len(text))
 
         return result

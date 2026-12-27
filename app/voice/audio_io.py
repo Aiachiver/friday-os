@@ -97,6 +97,14 @@ class AudioStream:
 
         log.info("Audio input stream closed.")
 
+    def discard_pending(self) -> None:
+        """Drop stale captured frames after a long transcription/playback."""
+        while True:
+            try:
+                self._queue.get_nowait()
+            except queue.Empty:
+                break
+
     def frames(self) -> Iterator[np.ndarray]:
         while not self._closed.is_set():
             try:

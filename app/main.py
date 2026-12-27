@@ -39,6 +39,7 @@ from app.gui.main_window import MainWindow
 from app.gui.tray import build_tray
 from app.plugins.registry import PluginManager
 from app.utils.logger import configure_logging, get_logger
+from app.voice.audio_io import list_input_devices
 from app.voice.conversation import ConversationManager, NullConversationManager
 from app.voice.stt.factory import build_stt_engine
 from app.voice.tts.factory import build_tts_engine
@@ -65,10 +66,20 @@ def _build_voice_pipeline() -> tuple[ConversationManager | NullConversationManag
         )
         return NullConversationManager(), False
 
+    input_device = get_settings().get("voice.input_device", None)
+    try:
+        if type(input_device) is not int or not any(
+            device["index"] == input_device for device in list_input_devices()
+        ):
+            input_device = None
+    except Exception:
+        log.warning("Selected microphone unavailable; using the default device.")
+        input_device = None
     conversation_manager = ConversationManager(
         wake_word_engine=wake_word_engine,
         stt_engine=stt_engine,
         bus=event_bus,
+        input_device=input_device,
     )
     return conversation_manager, True
 
@@ -95,7 +106,7 @@ def main() -> int:
     log.info("Active AI providers (priority order): {}", provider_router.active_providers or "none")
 
     log.info("Loading memory (conversation history + long-term facts)...")
-    memory = MemoryManager()
+    memory = MemoryManager(load_history=False)
 
     browser = BrowserController(headless=False)
     tools = ToolRegistry(memory=memory, browser=browser, provider_router=provider_router)
@@ -107,7 +118,10 @@ def main() -> int:
     # folder a user is meant to drop files into must live in the writable
     # per-user data location, not next to the (possibly read-only)
     # installed application. See Settings.user_data_root's docstring.
-    external_plugins_dir = settings.user_data_root / "plugins"
+    external_plugins_dir = (
+        settings.user_data_root / "plugins"
+        if settings.get("privacy.external_plugins_enabled", False) is True else None
+    )
     plugin_manager = PluginManager(tool_registry=tools, external_plugins_dir=external_plugins_dir)
     plugin_records = plugin_manager.discover_and_load()
     for record in plugin_records:
@@ -133,6 +147,29 @@ def main() -> int:
         asyncio.ensure_future(event_bus.publish(Event(EventType.COMMAND_SUBMITTED, payload={"text": text})))
 
     window.command_submitted.connect(_on_command_submitted)
+    window.voice_cloud_mode_changed.connect(orchestrator.set_voice_cloud_session)
+
+    def _on_cloud_command(text: str, share_knowledge: bool) -> None:
+        asyncio.ensure_future(event_bus.publish(Event(
+            EventType.COMMAND_SUBMITTED, payload={"text": text, "cloud": True, "share_knowledge": share_knowledge}
+        )))
+
+    def _on_photo_submitted(path: str, cloud: bool, question: str) -> None:
+        asyncio.ensure_future(event_bus.publish(Event(
+            EventType.PHOTO_SUBMITTED, payload={"path": path, "cloud": cloud, "question": question}
+        )))
+
+    def _on_chat_cleared() -> None:
+        asyncio.ensure_future(event_bus.publish(Event(EventType.CHAT_CLEARED)))
+
+    window.cloud_command_submitted.connect(_on_cloud_command)
+    window.photo_submitted.connect(_on_photo_submitted)
+    window.chat_cleared.connect(_on_chat_cleared)
+    window.listen_requested.connect(conversation_manager.request_listen)
+    window.finish_listening_requested.connect(conversation_manager.request_finish)
+    window.voice_preview_requested.connect(
+        lambda: asyncio.ensure_future(event_bus.publish(Event(EventType.VOICE_PREVIEW_REQUESTED)))
+    )
 
     tray = build_tray(app, window)  # noqa: F841 — kept alive by reference; Qt would GC it otherwise
 
