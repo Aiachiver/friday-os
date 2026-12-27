@@ -40,7 +40,7 @@ from app.voice.tts.piper_engine import neural_voice_available
 
 _STATUS_LABELS = {
     "idle": ("Ready to listen", 'Say "Friday" or click the microphone.'),
-    "listening": ("Listening", "Speak now. I will listen until you pause."),
+    "listening": ("Listening", "Take your time. I will listen until you finish speaking."),
     "transcribing": ("Understanding", "Converting your speech to text locally."),
     "thinking": ("Processing", "Working on your request."),
     "speaking": ("Speaking", "Reading the response aloud."),
@@ -194,6 +194,7 @@ class MainWindow(QMainWindow):
     listen_requested = Signal()
     finish_listening_requested = Signal()
     voice_preview_requested = Signal()
+    voice_cloud_mode_changed = Signal(bool)
 
     def __init__(self, bus: EventBus, voice_enabled: bool, plugin_manager: PluginManager) -> None:
         super().__init__()
@@ -202,6 +203,7 @@ class MainWindow(QMainWindow):
         self._voice_state = VoiceState(voice_enabled)
         self._busy = False
         self._cloud_notice_accepted = False
+        self._voice_cloud_session = False
         self._immersive = False
         self._restore_maximized = False
         self.setWindowTitle(f"FRIDAY OS v{__version__}")
@@ -235,9 +237,11 @@ class MainWindow(QMainWindow):
         header.addWidget(title)
         header.addWidget(version, alignment=Qt.AlignmentFlag.AlignBottom)
         header.addStretch()
-        privacy = QLabel("●  Private by default")
-        privacy.setObjectName("PrivacyBadge")
-        header.addWidget(privacy)
+        self._voice_mode = QPushButton("Voice: private")
+        self._voice_mode.setObjectName("PrivacyBadge")
+        self._voice_mode.setToolTip("Enable or disable cloud AI voice conversation for this session.")
+        self._voice_mode.clicked.connect(self._toggle_voice_cloud)
+        header.addWidget(self._voice_mode)
         settings = QPushButton("Settings")
         settings.clicked.connect(self._open_settings_dialog)
         header.addWidget(settings)
@@ -447,6 +451,7 @@ class MainWindow(QMainWindow):
         self._mic_button.setEnabled(phase in {"idle", "listening"})
         self._mic_button.setText("Finish listening" if phase == "listening" else "Start listening")
         self._share_knowledge.setEnabled(not self._busy)
+        self._voice_mode.setEnabled(not self._busy and self._voice_state.available)
         if self._immersive and not self._voice_state.available and self._chat_panel.isHidden():
             self._set_conversation_visible(True)
 
@@ -531,6 +536,36 @@ class MainWindow(QMainWindow):
         self.activity_log.add_entry("Photo selected: " + ("cloud vision approved" if cloud else "local inspection"))
         self.photo_submitted.emit(path, cloud, question)
 
+    def _set_voice_cloud(self, enabled: bool) -> None:
+        self._voice_cloud_session = enabled
+        self._voice_mode.setText("AI voice chat ON" if enabled else "Voice: private")
+        self._voice_mode.setStyleSheet(
+            "background: #302550; color: #e9ccff; border: 1px solid #7955a5;"
+            "border-radius: 14px; padding: 6px 12px;" if enabled else ""
+        )
+        self._mic_note.setText(
+            "General voice requests can go to cloud AI. Say 'private' first to keep a request local."
+            if enabled else "Private speech stays local. Cloud AI is optional."
+        )
+        self.voice_cloud_mode_changed.emit(enabled)
+
+    def _toggle_voice_cloud(self) -> None:
+        if self._voice_cloud_session:
+            self._set_voice_cloud(False)
+            return
+        answer = QMessageBox.question(
+            self, "Enable AI voice chat?",
+            "Local commands run on this PC; explicitly requested web searches open the website with your query. "
+            "Other spoken requests will send their text to configured "
+            "AI providers, which may retain it. Approved AI chat context may be reused. Saved notes, private "
+            "chat, local file results and photos are not automatically included. Say 'private' before a request "
+            "to keep it local. Do not speak passwords. This setting resets when you clear chat or restart.",
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+            QMessageBox.StandardButton.No,
+        )
+        if answer == QMessageBox.StandardButton.Yes:
+            self._set_voice_cloud(True)
+
     def _on_clear_chat(self) -> None:
         if self._busy:
             return
@@ -540,6 +575,7 @@ class MainWindow(QMainWindow):
         self.text_input.clear()
         self._share_knowledge.setChecked(False)
         self._cloud_notice_accepted = False
+        self._set_voice_cloud(False)
         self.chat_cleared.emit()
 
     async def _on_response_ready(self, event: Event) -> None:
@@ -569,6 +605,8 @@ class MainWindow(QMainWindow):
 
     async def _on_transcript_empty(self, event: Event) -> None:
         await self._on_state_event(event)
+        if event.payload.get("reason") == "no_speech":
+            self._set_preview("No speech heard. Try again, or check Settings → Voice → Microphone.")
 
     async def _on_speaking_started(self, event: Event) -> None:
         await self._on_state_event(event)

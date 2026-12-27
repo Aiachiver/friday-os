@@ -167,3 +167,42 @@ class BrainResilienceTests(IsolatedAsyncioTestCase):
         brain.complete.assert_not_awaited()
         memory.add_user_message.assert_not_called()
         memory.add_assistant_message.assert_not_called()
+
+    async def test_private_command_uses_tools_not_cloud_ai(self):
+        assistant, brain, _, tools = self.make_orchestrator([])
+        await self.send(assistant, "open Chrome")
+        tools.execute.assert_awaited_once_with("open_application", {"name": "chrome"})
+        brain.complete.assert_not_awaited()
+
+    async def test_private_delete_still_needs_confirmation(self):
+        assistant, brain, _, tools = self.make_orchestrator([])
+        await self.send(assistant, "delete file example.txt")
+        tools.execute.assert_not_awaited()
+        await self.send(assistant, "no")
+        tools.execute.assert_not_awaited()
+        brain.complete.assert_not_awaited()
+
+    async def test_direct_private_command_protects_credentials(self):
+        assistant, brain, _, tools = self.make_orchestrator([])
+        await self.send(assistant, "read file .env", cloud=True)
+        tools.execute.assert_not_awaited()
+        brain.complete.assert_not_awaited()
+
+    async def test_session_voice_cloud_never_includes_private_history(self):
+        assistant, brain, _, tools = self.make_orchestrator([LLMResponse("AI answer")])
+        assistant.set_voice_cloud_session(True)
+        await self.send(assistant, "private typed journal")
+        await assistant._handle_transcript(Event(EventType.TRANSCRIPT_READY, {
+            "text": "private local journal",
+        }))
+        brain.complete.assert_not_awaited()
+        await assistant._handle_transcript(Event(EventType.TRANSCRIPT_READY, {
+            "text": "explain recursion",
+        }))
+        brain.complete.assert_awaited_once()
+        combined = " ".join(message.content for message in brain.complete.await_args.args[0])
+        self.assertNotIn("private typed journal", combined)
+        self.assertNotIn("private local journal", combined)
+        tools.execute.assert_not_awaited()
+        await assistant._clear_chat(Event(EventType.CHAT_CLEARED))
+        self.assertFalse(assistant._voice_cloud_session)

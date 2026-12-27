@@ -39,6 +39,7 @@ from app.gui.main_window import MainWindow
 from app.gui.tray import build_tray
 from app.plugins.registry import PluginManager
 from app.utils.logger import configure_logging, get_logger
+from app.voice.audio_io import list_input_devices
 from app.voice.conversation import ConversationManager, NullConversationManager
 from app.voice.stt.factory import build_stt_engine
 from app.voice.tts.factory import build_tts_engine
@@ -65,10 +66,20 @@ def _build_voice_pipeline() -> tuple[ConversationManager | NullConversationManag
         )
         return NullConversationManager(), False
 
+    input_device = get_settings().get("voice.input_device", None)
+    try:
+        if type(input_device) is not int or not any(
+            device["index"] == input_device for device in list_input_devices()
+        ):
+            input_device = None
+    except Exception:
+        log.warning("Selected microphone unavailable; using the default device.")
+        input_device = None
     conversation_manager = ConversationManager(
         wake_word_engine=wake_word_engine,
         stt_engine=stt_engine,
         bus=event_bus,
+        input_device=input_device,
     )
     return conversation_manager, True
 
@@ -136,6 +147,7 @@ def main() -> int:
         asyncio.ensure_future(event_bus.publish(Event(EventType.COMMAND_SUBMITTED, payload={"text": text})))
 
     window.command_submitted.connect(_on_command_submitted)
+    window.voice_cloud_mode_changed.connect(orchestrator.set_voice_cloud_session)
 
     def _on_cloud_command(text: str, share_knowledge: bool) -> None:
         asyncio.ensure_future(event_bus.publish(Event(

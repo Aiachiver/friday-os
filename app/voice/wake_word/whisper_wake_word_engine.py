@@ -24,6 +24,7 @@ class WhisperWakeWordEngine(WakeWordEngine):
     ) -> None:
         self.phrase = phrase.lower().strip()
         self._previous = np.empty(0, dtype=np.int16)
+        self.detected_command = False
         self._silence = float(get_settings().get("voice.wake_silence_threshold", 0.004))
         self._pattern = re.compile(r"(?<!\w)" + re.escape(self.phrase) + r"(?!\w)")
 
@@ -49,7 +50,12 @@ class WhisperWakeWordEngine(WakeWordEngine):
     def frame_length(self) -> int:
         return 8000
 
+    def reset(self) -> None:
+        self._previous = np.empty(0, dtype=np.int16)
+        self.detected_command = False
+
     def process(self, pcm_frame: np.ndarray) -> bool:
+        self.detected_command = False
         if pcm_frame.size == 0:
             return False
 
@@ -78,10 +84,11 @@ class WhisperWakeWordEngine(WakeWordEngine):
             if not text:
                 return False
 
-            detected = bool(self._pattern.search(text))
-            if detected:
+            match = self._pattern.search(text)
+            if match:
+                self.detected_command = bool(text[match.end():].strip(" ,.!?:;-"))
                 self._previous = np.empty(0, dtype=np.int16)
-            return detected
+            return match is not None
 
         except Exception as exc:
             log.warning("Wake word detection failed: {}", type(exc).__name__)

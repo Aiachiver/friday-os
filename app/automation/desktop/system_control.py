@@ -12,6 +12,7 @@ from __future__ import annotations
 import ctypes
 import os
 import subprocess
+import shutil
 import sys
 from typing import Any
 
@@ -31,6 +32,53 @@ def _unsupported(action: str) -> dict[str, Any]:
     }
 
 
+def _open_windows_app(name: str) -> None:
+    try:
+        os.startfile(name)
+        return
+    except OSError as original:
+        # App Paths and normal install directories cover applications not
+        # present on the PATH of a terminal or a frozen desktop application.
+        executable = {"chrome": "chrome.exe", "msedge": "msedge.exe", "code": "Code.exe"}.get(
+            name.casefold(), name
+        )
+        if executable.casefold() not in {"chrome.exe", "msedge.exe", "code.exe", "winword.exe", "excel.exe", "powerpnt.exe"}:
+            raise
+        candidates = []
+        import winreg
+        for hive in (winreg.HKEY_CURRENT_USER, winreg.HKEY_LOCAL_MACHINE):
+            for view in (0, winreg.KEY_WOW64_32KEY, winreg.KEY_WOW64_64KEY):
+                try:
+                    with winreg.OpenKey(
+                        hive, rf"Software\Microsoft\Windows\CurrentVersion\App Paths\{executable}",
+                        0, winreg.KEY_READ | view,
+                    ) as key:
+                        candidates.append(str(winreg.QueryValue(key, None)).strip('"'))
+                except OSError:
+                    continue
+        subdirs = {
+            "chrome.exe": r"Google\Chrome\Application",
+            "msedge.exe": r"Microsoft\Edge\Application",
+            "code.exe": r"Microsoft VS Code",
+        }
+        subdir = subdirs.get(executable.casefold())
+        if subdir:
+            for variable in ("ProgramFiles", "ProgramFiles(x86)", "LOCALAPPDATA"):
+                root = os.environ.get(variable)
+                if root:
+                    candidates.append(os.path.join(root, subdir, executable))
+                    if variable == "LOCALAPPDATA":
+                        candidates.append(os.path.join(root, "Programs", subdir, executable))
+        on_path = shutil.which(executable)
+        if on_path:
+            candidates.append(on_path)
+        for candidate in candidates:
+            if os.path.isfile(candidate):
+                os.startfile(candidate)
+                return
+        raise original
+
+
 def open_application(name: str) -> dict[str, Any]:
     """Launch an application by name/path.
 
@@ -48,7 +96,7 @@ def open_application(name: str) -> dict[str, Any]:
                     "mode": "web",
                 }
 
-            os.startfile(name)
+            _open_windows_app(name)
 
         elif sys.platform == "darwin":
             if name.lower().strip() == "spotify":
@@ -184,3 +232,4 @@ def cancel_shutdown() -> dict[str, Any]:
     subprocess.run(["shutdown", "/a"], check=False)
     log.info("Pending shutdown/restart cancelled.")
     return {"success": True}
+

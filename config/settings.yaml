@@ -31,9 +31,11 @@ voice:
   language: "en-IN"
   fallback_language: "hi-IN"
   offline_mode: false
-  silence_threshold: 0.02        # RMS energy below this = silence, for end-of-utterance detection
-  silence_duration_seconds: 1.2  # how long silence must persist to end an utterance
-  max_utterance_seconds: 15       # hard cap so a stuck mic can't listen forever
+  input_device: null              # null = Windows default; choose a mic in Settings
+  speech_start_threshold: 0.004   # adaptive RMS threshold for quiet speech
+  speech_start_timeout_seconds: 8 # wait for the first words before ending
+  silence_duration_seconds: 1.8   # only applies AFTER speech begins
+  max_utterance_seconds: 30       # hard recording cap
 
 brain:
   provider_priority:

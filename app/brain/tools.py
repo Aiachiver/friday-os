@@ -42,6 +42,7 @@ from app.automation.desktop import (
     screenshot,
     startup_manager,
     system_control,
+    web_links,
 )
 from app.brain.memory.memory_manager import MemoryManager
 from app.brain.providers.base import ToolSpec
@@ -323,6 +324,18 @@ class ToolRegistry:
         )
 
         # --- browser ---
+        self._register(
+            "open_web_page",
+            "Open a user-requested HTTP/HTTPS URL in the default browser without reading its session.",
+            {"type": "object", "properties": {"url": {"type": "string"}}, "required": ["url"]},
+            web_links.open_web_page,
+        )
+        self._register(
+            "open_folder",
+            "Open a local folder in Windows Explorer.",
+            {"type": "object", "properties": {"path": {"type": "string"}}, "required": ["path"]},
+            web_links.open_folder,
+        )
         self._register(
             "browser_navigate",
             "Open a URL in the browser.",

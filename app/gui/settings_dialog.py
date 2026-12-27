@@ -36,6 +36,7 @@ from app.automation.desktop import startup_manager
 from app.core.config import get_settings
 from app.core.update_checker import check_for_update, download_installer
 from app.utils.logger import get_logger
+from app.voice.audio_io import list_input_devices
 from app.voice.tts.piper_engine import neural_voice_available
 
 log = get_logger(__name__)
@@ -100,6 +101,22 @@ class _VoiceTab(QWidget):
         super().__init__()
         settings = get_settings()
         layout = QVBoxLayout(self)
+
+        layout.addWidget(QLabel("Microphone (restart to apply):"))
+        self._mic_combo = QComboBox()
+        self._mic_combo.addItem("Windows default", None)
+        try:
+            for device in list_input_devices():
+                self._mic_combo.addItem(f"{device['index']}: {device['name']}", device["index"])
+        except Exception:
+            log.warning("Could not list microphones.")
+        selected = self._mic_combo.findData(settings.get("voice.input_device", None))
+        self._mic_combo.setCurrentIndex(max(0, selected))
+        self._mic_combo.currentIndexChanged.connect(
+            lambda index: settings.set_and_persist("voice.input_device", self._mic_combo.itemData(index))
+        )
+        layout.addWidget(self._mic_combo)
+        layout.addSpacing(6)
 
         layout.addWidget(QLabel("Text-to-speech engine:"))
         self._tts_combo = QComboBox()

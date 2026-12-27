@@ -249,3 +249,26 @@ audio capture. No microphone data is sent to an AI provider by the visualizer.
 The conversation is not duplicated or persisted by fullscreen mode. Clearing it
 also clears the on-screen response preview. The interface uses native Qt drawing
 and requires no additional graphical dependencies or external visual assets.
+
+
+### Private local commands and microphone recovery
+
+The dashboard starts in **Voice: private** mode. Common requests (open Chrome,
+search YouTube or Spotify, set volume, find a file, take notes, set reminders,
+check the system, calculate arithmetic) execute directly without an LLM.
+Say or type `help` for examples. Spotify search opens search results; playback
+is not guaranteed. Explicit web searches send the query to the requested website,
+not to an AI provider. Deletion, app closure and power actions require confirmation.
+
+To use general AI conversation by voice, click **Voice: private**, read the consent
+dialog and enable AI voice chat. This authorizes spoken requests that cannot be
+handled locally to be sent as text to the configured AI providers. Private history,
+local tool results, notes and pictures are not automatically included. Say
+`private` before a request to keep it local, or turn AI voice chat off. Clear chat
+or restart also resets the voice mode. Speech-to-text runs on the PC in either mode.
+
+If listening ends too early, use **Start listening** and speak when the orb says
+Listening. FRIDAY now waits up to eight seconds for the first words, then waits
+for a pause of at least 1.8 seconds after speech begins. Use **Finish listening**
+to submit earlier. If no speech is heard, choose the correct input under
+Settings → Voice → Microphone and restart FRIDAY.
